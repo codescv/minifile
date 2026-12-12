@@ -121,4 +121,38 @@ class DiagnosticLogRedactorTest {
         assertEquals(s, r(s))
         assertTrue(r("").isEmpty())
     }
+
+    @Test
+    fun multilineAndEscapedNewlineSecretsAtLineStartAreRedactedAcrossAllClasses() {
+        val syntheticKey = "AI" + "za" + "SyMultiLineTestKey0123456789abcdefg"
+        val cases = listOf(
+            "err\npassword=nlPw" to "err\npassword=<redacted>",
+            "err\nBearer abcdefghijkl" to "err\nBearer <redacted>",
+            "err\nBasic dXNlcjpwYXNz" to "err\nBasic <redacted>",
+            "err\nAuthorization: Bearer short1" to "err\nAuthorization: Bearer <redacted>",
+            "err\ntoken=nlTok12345" to "err\ntoken=nlTo…",
+            "err\nhttps://u:pw@dav.example.org/x" to "err\nhttps://u:<redacted>@dav.example.org/x",
+            "err\n$syntheticKey" to "err\n<redacted>",
+        )
+        for ((input, expected) in cases) {
+            assertEquals("Raw multiline leak on: $input", expected, r(input))
+            assertEquals("Idempotency failed on: $input", expected, r(expected))
+
+            val escapedIn = input.replace("\n", "\\n")
+            val escapedExpected = expected.replace("\n", "\\n")
+            assertEquals("Escaped-newline leak on: $escapedIn", escapedExpected, r(escapedIn))
+            assertEquals("Escaped-newline idempotency failed on: $escapedIn", escapedExpected, r(escapedExpected))
+        }
+    }
+
+    @Test
+    fun long5000CharJsonWifiAndKvSecretsRedactWithoutStackOverflow() {
+        val big = "s".repeat(5_000)
+        assertEquals("""{"password":"<redacted>"}""", r("""{"password":"$big"}"""))
+        assertEquals("WIFI:T:WPA;S:Net;P:<redacted>;;", r("WIFI:T:WPA;S:Net;P:$big;;"))
+        assertEquals("""{"token":"ssss…"}""", r("""{"token":"$big"}"""))
+        assertEquals("password=<redacted> ok", r("password=$big ok"))
+        assertEquals("""password="<redacted>" api_key='<redacted>' secret: '<redacted>' token='0123…'""",
+            r("""password="hunter2" api_key='AKEY9999' secret: 'abc123' token='0123456789'"""))
+    }
 }

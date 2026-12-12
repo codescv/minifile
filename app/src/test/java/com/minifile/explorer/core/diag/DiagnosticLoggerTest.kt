@@ -68,6 +68,18 @@ class DiagnosticLoggerTest {
         assertFalse(line.contains("0123456789"))
         val kv = "y".repeat(DiagnosticLogger.MAX_MESSAGE_CHARS - 8) + " pass=TopSecretValue99 tail"
         assertFalse(DiagnosticLogger.formatLine(fixedMs, ZoneOffset.UTC, "BLE", kv).contains("TopSecret"))
+
+        // Multi-line secrets at the start of subsequent lines must be redacted before newline escaping.
+        val syntheticKey = "AI" + "za" + "SyFormatLineTestKey0123456789abcdef"
+        val multi = "err\npassword=nlPw\nBearer abcdefghijkl\nBasic dXNlcjpwYXNz\ntoken=nlTok12345\nhttps://u:pw@dav.example.org\n$syntheticKey"
+        val formattedMulti = DiagnosticLogger.formatLine(fixedMs, ZoneOffset.UTC, "VFS", multi)
+        assertFalse(formattedMulti.contains("nlPw"))
+        assertFalse(formattedMulti.contains("abcdefghijkl"))
+        assertFalse(formattedMulti.contains("dXNlcjpwYXNz"))
+        assertFalse(formattedMulti.contains("nlTok12345"))
+        assertFalse(formattedMulti.contains(":pw@"))
+        assertFalse(formattedMulti.contains(syntheticKey))
+        assertTrue(formattedMulti.contains("password=<redacted>\\nBearer <redacted>\\nBasic <redacted>\\ntoken=nlTo…\\nhttps://u:<redacted>@dav.example.org\\n<redacted>"))
     }
 
     @Test

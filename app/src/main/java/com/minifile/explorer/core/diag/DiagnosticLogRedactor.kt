@@ -15,7 +15,9 @@ package com.minifile.explorer.core.diag
  * - Standalone Google API keys (`AIza...`) → `<redacted>`
  * - Session / announce tokens (`"tok":"…"`, `tok=…`, `token=…`; an escaped `\n` ends the value) → 4-char prefix + `…`
  *
- * Every rule is idempotent: `redact(redact(x)) == redact(x)`.
+ * Every rule is idempotent (`redact(redact(x)) == redact(x)`), handles both raw multi-line and
+ * escaped-`\n` text, and uses unrolled possessive loops to avoid JVM regex `StackOverflowError`
+ * on long (4k+ char) secret values.
  */
 object DiagnosticLogRedactor {
     const val REDACTED = "<redacted>"
@@ -28,32 +30,45 @@ object DiagnosticLogRedactor {
             "access_token|refresh_token|id_token|api_key|api-key|apikey|" +
             "x_api_key|x-api-key|x_goog_api_key|x-goog-api-key|pin)"
 
+    /** Unrolled possessive JSON string body: avoids recursive backtracking on 4k+ char values. */
+    private const val JSON_STRING_BODY = """[^"\\]*+(?:\\.[^"\\]*+)*+"""
+
+    /** Unrolled possessive single-quoted string body: avoids recursive backtracking on 4k+ char values. */
+    private const val SINGLE_QUOTED_BODY = """[^'\\]*+(?:\\.[^'\\]*+)*+"""
+
+    /** Unrolled possessive Wi-Fi field value: avoids recursive backtracking on 4k+ char values. */
+    private const val WIFI_FIELD_BODY = """[^;\\]*+(?:\\.[^;\\]*+)*+"""
+
     /**
      * Unquoted value: stops at whitespace / `&;,"'()}]` and at an escaped newline (`\n`, as produced by
      * [DiagnosticLogger.formatLine]) while still covering other backslashes inside a password.
      */
-    private const val VALUE = """(?:(?!\\n)[^\s&;,"'()}\]])+"""
+    private const val VALUE =
+        """(?=(?:(?!\\n)[^\s&;,"'()}\]]))[^\s&;,"'()}\]\\]*+(?:\\(?!n)[^\s&;,"'()}\]\\]*+)*+"""
+
+    private const val URL_PASS_VALUE =
+        """(?=(?:(?!\\n)[^/\s@]))[^/\s@\\]*+(?:\\(?!n)[^/\s@\\]*+)*+"""
 
     /** Key names whose values are truncated to a short prefix. Not preceded by `_` (so not `access_token`). */
     private const val TOKEN_KEY = "(?:tok|token)"
 
     private val wifiPassword = Regex(
-        """(WIFI:(?:[A-Za-z]{1,8}:(?:\\.|[^;\\])*;)*?P:)(?:\\.|[^;\\])*""",
+        """(WIFI:(?:[A-Za-z]{1,8}:$WIFI_FIELD_BODY;)*?P:)$WIFI_FIELD_BODY""",
         RegexOption.IGNORE_CASE,
     )
 
     private val urlCredentials = Regex(
-        """\b(https?|ftps?|webdavs?|wss?)://([^/\s:@]+):((?:(?!\\n)[^/\s@])+)@""",
+        """(?:(?<=\\n)|\b)(https?|ftps?|webdavs?|wss?)://([^/\s:@]+):($URL_PASS_VALUE)@""",
         RegexOption.IGNORE_CASE,
     )
 
     private val authHeader = Regex(
-        """\b(Authorization\s*:\s*)(Bearer|Basic)\s+(?!$REDACTED_LITERAL)$VALUE""",
+        """(?:(?<=\\n)|\b)(Authorization\s*:\s*)(Bearer|Basic)\s+(?!$REDACTED_LITERAL)$VALUE""",
         RegexOption.IGNORE_CASE,
     )
 
     private val jsonSecret = Regex(
-        """("$SECRET_KEY"\s*:\s*)"(?:\\.|[^"\\])*"""",
+        """("$SECRET_KEY"\s*:\s*)"$JSON_STRING_BODY"""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -62,27 +77,47 @@ object DiagnosticLogRedactor {
         RegexOption.IGNORE_CASE,
     )
 
+    private val kvSecretDoubleQuoted = Regex(
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_"-]))($SECRET_KEY)(\s*[=:]\s*)"$JSON_STRING_BODY"""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val kvSecretSingleQuoted = Regex(
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_-]))($SECRET_KEY)(\s*[=:]\s*)'$SINGLE_QUOTED_BODY'""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val kvSecret = Regex(
-        """(?<![A-Za-z0-9_-])($SECRET_KEY)(\s*[=:]\s*)(?!$REDACTED_LITERAL)$VALUE""",
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_-]))($SECRET_KEY)(\s*[=:]\s*)(?!$REDACTED_LITERAL)$VALUE""",
         RegexOption.IGNORE_CASE,
     )
 
     private val authScheme = Regex(
-        """\b(Bearer|Basic)\s+(?!$REDACTED_LITERAL)[A-Za-z0-9._~+/=-]{8,}""",
+        """(?:(?<=\\n)|\b)(Bearer|Basic)\s+(?!$REDACTED_LITERAL)[A-Za-z0-9._~+/=-]{8,}""",
         RegexOption.IGNORE_CASE,
     )
 
     private val googleApiKey = Regex(
-        """(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{20,}""",
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_-]))AIza[0-9A-Za-z_-]{20,}""",
     )
 
     private val jsonToken = Regex(
-        """("$TOKEN_KEY"\s*:\s*)"((?:\\.|[^"\\])*)"""",
+        """("$TOKEN_KEY"\s*:\s*)"($JSON_STRING_BODY)"""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val kvTokenDoubleQuoted = Regex(
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_"\-]))($TOKEN_KEY)(\s*=\s*)"($JSON_STRING_BODY)"""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val kvTokenSingleQuoted = Regex(
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_\-]))($TOKEN_KEY)(\s*=\s*)'($SINGLE_QUOTED_BODY)'""",
         RegexOption.IGNORE_CASE,
     )
 
     private val kvToken = Regex(
-        """(?<![A-Za-z0-9_\-])($TOKEN_KEY)(\s*=\s*)($VALUE)""",
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_\-]))($TOKEN_KEY)(\s*=\s*)($VALUE)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -94,10 +129,14 @@ object DiagnosticLogRedactor {
         s = authHeader.replace(s) { m -> "${m.groupValues[1]}${m.groupValues[2]} $REDACTED" }
         s = jsonSecret.replace(s) { m -> m.groupValues[1] + "\"" + REDACTED + "\"" }
         s = querySecret.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }
+        s = kvSecretDoubleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "\"" + REDACTED + "\"" }
+        s = kvSecretSingleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "'" + REDACTED + "'" }
         s = kvSecret.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }
         s = authScheme.replace(s) { m -> m.groupValues[1] + " " + REDACTED }
         s = googleApiKey.replace(s, REDACTED)
         s = jsonToken.replace(s) { m -> m.groupValues[1] + "\"" + tokenPrefix(m.groupValues[2]) + "\"" }
+        s = kvTokenDoubleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "\"" + tokenPrefix(m.groupValues[3]) + "\"" }
+        s = kvTokenSingleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "'" + tokenPrefix(m.groupValues[3]) + "'" }
         s = kvToken.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + tokenPrefix(m.groupValues[3]) }
         return s
     }
