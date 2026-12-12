@@ -1,17 +1,19 @@
 package com.minifile.explorer.core.diag
 
 /**
- * Scrubs secrets from diagnostic log lines before they ever touch disk (and again on export, as a
- * belt-and-braces pass over files written by older builds). Pure JVM; shared rules with the iOS
- * `DiagnosticLogRedactor` so Android↔iPhone logs redact identically.
+ * Scrubs secrets from diagnostic log lines before they ever touch disk or ring memory (and again on
+ * export, as a belt-and-braces pass over files written by older builds). Pure JVM; unified rules
+ * shared across all Vibe mobile apps.
  *
  * - Wi-Fi QR payloads: `WIFI:T:WPA;S:ssid;P:<secret>;;` → `P:<redacted>;`
+ * - URL embedded credentials: `https://user:pass@host` / `ftp://` / `webdav://` / `ws://` → `user:<redacted>@`
+ * - `Authorization: Bearer …` / `Basic …` headers and standalone `Bearer`/`Basic` tokens → `<redacted>`
  * - Password-like keys (JSON `"pass":"…"` or `pass=…` / `password: …`, including prefixed keys such as
- *   `ftp_password`) and OAuth material (`access_token`, `refresh_token`, `id_token`, `client_secret`) →
- *   `<redacted>`
- * - `Authorization: Bearer …` / `Basic …` → `Bearer <redacted>`
- * - Session / announce tokens (`"tok":"…"`, `tok=…`, `token=…`; an escaped `\n` ends the value) → 4-char prefix + `…` so the same
- *   transfer can be correlated across both devices' logs without exposing the full token.
+ *   `ftp_password`, `x-goog-api-key`, `x-api-key`) and OAuth material (`access_token`, `refresh_token`,
+ *   `id_token`, `client_secret`, `api_key`, `apikey`, `pin`) → `<redacted>`
+ * - URL query secrets (`?key=`, `&code=`, `&api_key=`, `&access_token=`, etc.) → `<redacted>`
+ * - Standalone Google API keys (`AIza...`) → `<redacted>`
+ * - Session / announce tokens (`"tok":"…"`, `tok=…`, `token=…`; an escaped `\n` ends the value) → 4-char prefix + `…`
  *
  * Every rule is idempotent: `redact(redact(x)) == redact(x)`.
  */
@@ -20,10 +22,11 @@ object DiagnosticLogRedactor {
     const val ELLIPSIS = "\u2026"
     const val TOKEN_PREFIX_CHARS = 4
 
-    /** Key names whose values are always fully removed. Optional `foo_` prefixes are allowed. */
+    /** Key names whose values are always fully removed. Optional `foo_` / `foo-` prefixes are allowed. */
     private const val SECRET_KEY =
         "(?:[A-Za-z0-9]+[_-])*(?:pass|password|passwd|pwd|passphrase|psk|secret|client_secret|" +
-            "access_token|refresh_token|id_token|api_key|apikey|pin)"
+            "access_token|refresh_token|id_token|api_key|api-key|apikey|" +
+            "x_api_key|x-api-key|x_goog_api_key|x-goog-api-key|pin)"
 
     /**
      * Unquoted value: stops at whitespace / `&;,"'()}]` and at an escaped newline (`\n`, as produced by
@@ -39,19 +42,38 @@ object DiagnosticLogRedactor {
         RegexOption.IGNORE_CASE,
     )
 
+    private val urlCredentials = Regex(
+        """\b(https?|ftps?|webdavs?|wss?)://([^/\s:@]+):((?:(?!\\n)[^/\s@])+)@""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val authHeader = Regex(
+        """\b(Authorization\s*:\s*)(Bearer|Basic)\s+(?!$REDACTED_LITERAL)$VALUE""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val jsonSecret = Regex(
         """("$SECRET_KEY"\s*:\s*)"(?:\\.|[^"\\])*"""",
         RegexOption.IGNORE_CASE,
     )
 
+    private val querySecret = Regex(
+        """(?<=[?&])(key|api_key|api-key|apikey|access_token|refresh_token|id_token|client_secret|password|passwd|pwd|secret|code)(\s*=\s*)(?!$REDACTED_LITERAL)$VALUE""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val kvSecret = Regex(
-        """(?<![A-Za-z0-9_])($SECRET_KEY)(\s*[=:]\s*)(?!$REDACTED_LITERAL)$VALUE""",
+        """(?<![A-Za-z0-9_-])($SECRET_KEY)(\s*[=:]\s*)(?!$REDACTED_LITERAL)$VALUE""",
         RegexOption.IGNORE_CASE,
     )
 
     private val authScheme = Regex(
         """\b(Bearer|Basic)\s+(?!$REDACTED_LITERAL)[A-Za-z0-9._~+/=-]{8,}""",
         RegexOption.IGNORE_CASE,
+    )
+
+    private val googleApiKey = Regex(
+        """(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{20,}""",
     )
 
     private val jsonToken = Regex(
@@ -68,9 +90,13 @@ object DiagnosticLogRedactor {
         if (input.isEmpty()) return input
         var s = input
         s = wifiPassword.replace(s) { m -> m.groupValues[1] + REDACTED }
+        s = urlCredentials.replace(s) { m -> "${m.groupValues[1]}://${m.groupValues[2]}:$REDACTED@" }
+        s = authHeader.replace(s) { m -> "${m.groupValues[1]}${m.groupValues[2]} $REDACTED" }
         s = jsonSecret.replace(s) { m -> m.groupValues[1] + "\"" + REDACTED + "\"" }
+        s = querySecret.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }
         s = kvSecret.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }
         s = authScheme.replace(s) { m -> m.groupValues[1] + " " + REDACTED }
+        s = googleApiKey.replace(s, REDACTED)
         s = jsonToken.replace(s) { m -> m.groupValues[1] + "\"" + tokenPrefix(m.groupValues[2]) + "\"" }
         s = kvToken.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + tokenPrefix(m.groupValues[3]) }
         return s

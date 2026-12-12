@@ -3,6 +3,8 @@ package com.minifile.explorer
 import android.app.Application
 import android.content.res.Configuration
 import android.os.Build
+import com.minifile.explorer.core.diag.CrashLogRecorder
+import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.di.AppContainer
 import dalvik.system.ZipPathValidator
@@ -27,6 +29,12 @@ class MiniFileApplication : Application() {
             obbDir
         }
         container = AppContainer(this)
+        // Zero disk I/O until an actual uncaught exception occurs.
+        CrashLogRecorder.install(filesDir = filesDir, ringBuffer = container.diagnostics.ringBuffer)
+        Diag.breadcrumb(
+            Diag.APP,
+            "launch version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) sdk=${Build.VERSION.SDK_INT}",
+        )
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

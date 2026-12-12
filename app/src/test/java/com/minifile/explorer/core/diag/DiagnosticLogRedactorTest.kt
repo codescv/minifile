@@ -65,11 +65,39 @@ class DiagnosticLogRedactorTest {
     }
 
     @Test
+    fun urlCredentialsHeadersQueryAndStandaloneApiKeysAreRedacted() {
+        assertEquals(
+            "https://alice:<redacted>@dav.example.org/files?key=<redacted>&code=<redacted>&page=1",
+            r("https://alice:Secret99!@dav.example.org/files?key=mySecretKey&code=oauthCode123&page=1"),
+        )
+        assertEquals(
+            "ftp://bob:<redacted>@files.example.net/dir webdavs://u:<redacted>@dav.example.org/x wss://c:<redacted>@relay.example.net/s",
+            r("ftp://bob:ftpPass1@files.example.net/dir webdavs://u:wdPass2@dav.example.org/x wss://c:wsPass3@relay.example.net/s"),
+        )
+        assertEquals(
+            "Authorization: Bearer <redacted> Authorization: Basic <redacted>",
+            r("Authorization: Bearer short1 Authorization: Basic dXNlcjpwYXNz"),
+        )
+        assertEquals(
+            "x-goog-api-key: <redacted> x-api-key: <redacted>",
+            r("x-goog-api-key: gkSecret123 x-api-key: akSecret456"),
+        )
+        val syntheticKey = "AI" + "za" + "0123456789abcdefghij0123456789abcde"
+        assertEquals("err <redacted> end", r("err $syntheticKey end"))
+        assertFalse(r("key=$syntheticKey").contains(syntheticKey))
+        // Generic non-query `key=` / `code=` remain untouched.
+        assertEquals("key=local_1 code=200", r("key=local_1 code=200"))
+    }
+
+    @Test
     fun redactionIsIdempotent() {
+        val syntheticKey = "AI" + "za" + "ABCDEFGHIJ0123456789klmnopqrstuvwx"
         val samples = listOf(
             "WIFI:T:WPA;S:s;P:secret;;",
-            """{"pass":"x","tok":"0123456789"}""",
-            "tok=0123456789 pass=abc Authorization: Bearer abcdefghijkl",
+            "https://alice:pw123@dav.example.org/p?key=k99&code=c88&tok=0123456789",
+            "Authorization: Bearer short1 Authorization: Basic dXNlcjpwYXNz",
+            """{"pass":"x","api_key":"y","x_goog_api_key":"z","tok":"0123456789"}""",
+            "tok=0123456789 pass=abc x-goog-api-key: s1 x-api-key: s2 Authorization: Bearer abcdefghijkl $syntheticKey",
             "access_token=xxxxxxxxxx token=yyyyyyyyyy",
         )
         for (s in samples) {

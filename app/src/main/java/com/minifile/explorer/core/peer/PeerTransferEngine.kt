@@ -106,7 +106,7 @@ class PeerTransferEngine(
             val tok = peer.linkToken?.trim().orEmpty()
             if (tok.isNotEmpty()) append("&tok=").append(encodeQueryValue(tok))
         }
-        Diag.log(Diag.PEER) {
+        Diag.breadcrumb(Diag.PEER) {
             "send begin -> ${peer.host}:${peer.port} files=$fileCount bytes=$totalBytes os=${peer.platform} " +
                 "tok=${peer.linkToken.orEmpty()} timeoutMs=${beginTimeoutMs(peer)}"
         }
@@ -115,7 +115,7 @@ class PeerTransferEngine(
             // (`linkToken`) is normally pre-approved, so a silent receiver is detected sooner.
             client.postEmpty(beginUrl, timeoutMs = beginTimeoutMs(peer))
         } catch (e: Exception) {
-            Diag.log(Diag.PEER) {
+            Diag.breadcrumb(Diag.PEER) {
                 "send begin -> ${peer.host}:${peer.port} failed ${e.javaClass.simpleName}: ${e.message.orEmpty()} " +
                     "cancelled=${sink.isCancelled()}"
             }

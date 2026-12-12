@@ -1,5 +1,6 @@
 package com.minifile.explorer.core.ops
 
+import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.model.Clock
 import com.minifile.explorer.core.model.FolderStats
 import com.minifile.explorer.core.model.OperationKind
@@ -235,6 +236,9 @@ class FileOperations(
                 }
                 succeeded++
             } catch (t: Throwable) {
+                Diag.breadcrumb(Diag.VFS) {
+                    "op=${if (deleteSource) "move" else "copy"} scheme=${src.javaClass.simpleName} err=${t.javaClass.simpleName}: ${t.message}"
+                }
                 failed.add(src to (t.message ?: t::class.java.simpleName))
             }
         }

@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ArrayBlockingQueue
@@ -152,6 +153,37 @@ class DiagnosticLogger(
         return raw.lineSequence().joinToString("\n") { DiagnosticLogRedactor.redact(it) }
     }
 
+    /**
+     * Reads only lines from `diagnostic.log.1` / `diagnostic.log` whose ISO-8601 timestamp falls
+     * within `[nowMs - windowMs, +inf)`, re-redacted defensively. Performs zero disk writes and
+     * returns empty immediately when neither file exists.
+     */
+    fun readRecentTail(
+        windowMs: Long = RecentDiagRingBuffer.DEFAULT_WINDOW_MS,
+        nowMs: Long = clock(),
+    ): List<String> {
+        if (enabled || totalBytes > 0L) flush()
+        val raw = synchronized(ioLock) {
+            if (!rolledFile.isFile && !currentFile.isFile) return emptyList()
+            val sb = StringBuilder()
+            for (f in listOf(rolledFile, currentFile)) {
+                if (f.isFile) runCatching { sb.append(f.readText(Charsets.UTF_8)) }
+            }
+            sb.toString()
+        }
+        if (raw.isEmpty()) return emptyList()
+        val cutoff = nowMs - windowMs.coerceAtLeast(0L)
+        val kept = ArrayList<String>()
+        for (line in raw.lineSequence()) {
+            if (line.isBlank()) continue
+            val ts = parseLineTimestampMs(line)
+            if (ts != null && ts >= cutoff) {
+                kept.add(DiagnosticLogRedactor.redact(line))
+            }
+        }
+        return kept
+    }
+
     val totalBytes: Long get() = _stats.value.totalBytes
 
     /** Stops the writer thread (tests). Pending lines are written first. */
@@ -237,6 +269,14 @@ class DiagnosticLogger(
         fun formatTimestamp(epochMs: Long, zone: ZoneId): String =
             TIMESTAMP.format(Instant.ofEpochMilli(epochMs).atZone(zone))
 
+        /** Parses the leading ISO-8601 timestamp produced by [formatLine], or returns null. */
+        fun parseLineTimestampMs(line: String): Long? {
+            val spaceIdx = line.indexOf(' ')
+            if (spaceIdx <= 0) return null
+            val prefix = line.substring(0, spaceIdx)
+            return runCatching { OffsetDateTime.parse(prefix).toInstant().toEpochMilli() }.getOrNull()
+        }
+
         /** One single-line, redacted entry: `<timestamp> [<TAG>] <message>`. */
         fun formatLine(epochMs: Long, zone: ZoneId, tag: String, message: String): String {
             val cleanTag = tag.trim().uppercase().filter { it.isLetterOrDigit() || it == '_' || it == '-' }
@@ -272,7 +312,10 @@ object Diag {
     const val HOTSPOT = "HOTSPOT"
     const val NET = "NET"
     const val HTTP = "HTTP"
+    const val FTP = "FTP"
     const val PEER = "PEER"
+    const val VFS = "VFS"
+    const val GALLERY = "GALLERY"
     const val SESSION = "SESSION"
     const val ACTIVITY = "ACTIVITY"
 
@@ -280,15 +323,43 @@ object Diag {
     @PublishedApi
     internal var logger: DiagnosticLogger? = null
 
-    fun install(l: DiagnosticLogger?) {
+    @Volatile
+    @PublishedApi
+    internal var ringBuffer: RecentDiagRingBuffer = RecentDiagRingBuffer()
+
+    val processStartMs: Long = System.currentTimeMillis()
+
+    fun install(l: DiagnosticLogger?, ring: RecentDiagRingBuffer = ringBuffer) {
         logger = l
+        ringBuffer = ring
     }
 
     val isEnabled: Boolean get() = logger?.enabled == true
 
+    /**
+     * Opt-in verbose disk logging: no-op (lambda never evaluated) when verbose disk logging is OFF.
+     */
     inline fun log(tag: String, message: () -> String) {
         val l = logger ?: return
         if (!l.enabled) return
         l.log(tag, runCatching(message).getOrElse { "<message failed: ${it.javaClass.simpleName}>" })
+    }
+
+    /**
+     * Always-on zero-disk-I/O in-memory breadcrumb for key app/VFS/transfer/server/gallery events.
+     * Also mirrors to the opt-in verbose disk [logger] when enabled, while writing 0 bytes to disk
+     * when verbose disk logging is OFF.
+     */
+    fun breadcrumb(tag: String, message: String) {
+        ringBuffer.record(tag, message)
+        val l = logger
+        if (l != null && l.enabled) {
+            l.log(tag, message)
+        }
+    }
+
+    inline fun breadcrumb(tag: String, message: () -> String) {
+        val text = runCatching(message).getOrElse { "<message failed: ${it.javaClass.simpleName}>" }
+        breadcrumb(tag, text)
     }
 }

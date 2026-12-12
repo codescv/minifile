@@ -108,8 +108,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_FEEDBACK_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+private const val STALE_FEEDBACK_FILE_AGE_MS = 24L * 60L * 60L * 1000L
 
-private data class StagedScreenshot(
+private data class StagedFeedbackFile(
     val shareUri: Uri,
     val displayName: String,
     val mimeType: String,
@@ -136,6 +137,7 @@ fun ToolsScreen(
     }
     var feedbackTitle by rememberSaveable { mutableStateOf("") }
     var feedbackText by rememberSaveable { mutableStateOf("") }
+    var includeRecentLogs by rememberSaveable { mutableStateOf(true) }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     var attachedImageName by remember { mutableStateOf<String?>(null) }
     var sendingFeedback by remember { mutableStateOf(false) }
@@ -849,6 +851,40 @@ fun ToolsScreen(
                             softWrap = false,
                         )
                     }
+
+                    // Default-ON ~10 min diagnostic logs switch (never bypasses content gate)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !sendingFeedback) { includeRecentLogs = !includeRecentLogs },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = s[Str.AGENT_FEEDBACK_INCLUDE_LOGS_TITLE],
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = s[Str.AGENT_FEEDBACK_INCLUDE_LOGS_SUBTITLE],
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = includeRecentLogs,
+                                onCheckedChange = { includeRecentLogs = it },
+                                enabled = !sendingFeedback,
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -864,10 +900,11 @@ fun ToolsScreen(
                         val currentFeedback = feedbackText
                         val currentUri = attachedImageUri
                         val currentAttachmentName = attachedImageName
+                        val shouldAttachLogs = includeRecentLogs
                         sendingFeedback = true
                         scope.launch {
                             val result = runCatching {
-                                val staged = if (currentUri != null) {
+                                val stagedScreenshot = if (currentUri != null) {
                                     withContext(Dispatchers.IO) {
                                         stageScreenshotForShare(
                                             context = context,
@@ -892,14 +929,33 @@ fun ToolsScreen(
                                     recipientEmail = targetEmail,
                                     feedbackText = currentFeedback,
                                     metadata = metadata,
-                                    screenshotName = staged?.displayName,
+                                    screenshotName = stagedScreenshot?.displayName,
                                     title = currentTitle,
                                     strings = s,
                                 )
+                                val stagedLog = if (shouldAttachLogs) {
+                                    runCatching {
+                                        val (logName, logText) = diagnostics.buildFeedbackLogText(
+                                            subject = built.subject,
+                                            userTitle = currentTitle,
+                                            userDescription = currentFeedback,
+                                        )
+                                        withContext(Dispatchers.IO) {
+                                            stageDiagnosticLogForShare(
+                                                context = context,
+                                                fileName = logName,
+                                                content = logText,
+                                            )
+                                        }
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
+                                val attachments = listOfNotNull(stagedScreenshot, stagedLog)
                                 launchFeedbackEmailIntent(
                                     context = context,
                                     built = built,
-                                    stagedScreenshot = staged,
+                                    stagedAttachments = attachments,
                                 )
                             }
                             sendingFeedback = false
@@ -1033,20 +1089,27 @@ private fun sanitizeAttachmentFileName(raw: String): String {
     return if (cleaned.contains('.')) cleaned.take(96) else "${cleaned.take(88)}.png"
 }
 
+private fun purgeStaleFeedbackFiles(dir: File) {
+    val now = System.currentTimeMillis()
+    dir.listFiles()?.forEach { existing ->
+        if (existing.isFile && now - existing.lastModified() > STALE_FEEDBACK_FILE_AGE_MS) {
+            runCatching { existing.delete() }
+        }
+    }
+}
+
 private fun stageScreenshotForShare(
     context: Context,
     sourceUri: Uri,
     preferredName: String?,
-): StagedScreenshot {
-    val dir = File(context.cacheDir, "feedback_cache").apply { mkdirs() }
-    dir.listFiles()?.forEach { existing ->
-        runCatching { existing.delete() }
-    }
+): StagedFeedbackFile {
+    val dir = File(context.cacheDir, "feedback").apply { mkdirs() }
+    purgeStaleFeedbackFiles(dir)
     val safeName = sanitizeAttachmentFileName(preferredName ?: resolvePickedDisplayName(context, sourceUri))
-    val target = File(dir, safeName)
+    val target = File(dir, "fb_${System.currentTimeMillis()}_$safeName")
     val mimeType = context.contentResolver.getType(sourceUri)
         ?.takeIf { it.startsWith("image/", ignoreCase = true) }
-        ?: "image/*"
+        ?: "image/jpeg"
 
     val input = context.contentResolver.openInputStream(sourceUri)
         ?: throw IOException(AppI18n.current()[Str.AGENT_FEEDBACK_READ_IMAGE_FAILED])
@@ -1075,27 +1138,44 @@ private fun stageScreenshotForShare(
         "${context.packageName}.fileprovider",
         target,
     )
-    return StagedScreenshot(
+    return StagedFeedbackFile(
         shareUri = shareUri,
         displayName = safeName,
         mimeType = mimeType,
     )
 }
 
+private fun stageDiagnosticLogForShare(
+    context: Context,
+    fileName: String,
+    content: String,
+): StagedFeedbackFile {
+    val dir = File(context.cacheDir, "feedback").apply { mkdirs() }
+    purgeStaleFeedbackFiles(dir)
+    val safeName = sanitizeAttachmentFileName(fileName)
+    val target = File(dir, safeName)
+    target.writeText(content, Charsets.UTF_8)
+    val shareUri = FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        target,
+    )
+    return StagedFeedbackFile(
+        shareUri = shareUri,
+        displayName = safeName,
+        mimeType = FeedbackEmailTargetResolver.TEXT_PLAIN_MIME,
+    )
+}
+
 /**
- * Opens the feedback email (`v1.0.16`).
- *
- * With an image attached, Android 15–17 / ColorOS rejects `ACTION_SEND(image/...)` + `mailto:` selector
- * intents (`MATCH_NO_TYPE`) or hijacks them into the generic `分享1张图片` share sheet. Instead, probe
- * `mailto:` handlers, resolve each email app's own `ACTION_SEND` compose activity via
- * [FeedbackEmailTargetResolver] (default app > Gmail > other `mailto:` apps, system resolvers filtered),
- * grant URI read permission, and start an explicit-component `ACTION_SEND` without selector so the
- * email compose page opens directly. The system chooser is only a last resort.
+ * Opens the feedback email supporting 0 (`ACTION_SENDTO`), 1 (`ACTION_SEND`), and 2+
+ * (`ACTION_SEND_MULTIPLE`) attachments directly against the resolved email app compose activity
+ * (explicit `ComponentName`, no `selector`, `ClipData` + `grantUriPermission` on every URI).
  */
 private fun launchFeedbackEmailIntent(
     context: Context,
     built: BuiltAgentFeedback,
-    stagedScreenshot: StagedScreenshot?,
+    stagedAttachments: List<StagedFeedbackFile>,
 ) {
     val pm = context.packageManager
     val mailtoProbes = listOf(
@@ -1112,7 +1192,7 @@ private fun launchFeedbackEmailIntent(
         }
         .distinct()
 
-    if (stagedScreenshot == null) {
+    if (stagedAttachments.isEmpty()) {
         fun buildSendTo(pkg: String?): Intent = Intent(Intent.ACTION_SENDTO).apply {
             data = Uri.parse(built.mailtoUri)
             if (pkg != null) setPackage(pkg)
@@ -1143,13 +1223,14 @@ private fun launchFeedbackEmailIntent(
         return
     }
 
-    val attachmentUri = stagedScreenshot.shareUri
+    val attachmentUris = stagedAttachments.map { it.shareUri }
+    val attachmentMimes = stagedAttachments.map { it.mimeType }
     val targets = FeedbackEmailTargetResolver.resolveComposeTargets(
         defaultMailto = defaultMailto,
         mailtoActivities = mailtoActivities,
-        attachmentMime = stagedScreenshot.mimeType,
-    ) { pkg, mime ->
-        val probe = Intent(Intent.ACTION_SEND).apply {
+        attachmentMimes = attachmentMimes,
+    ) { pkg, action, mime ->
+        val probe = Intent(action).apply {
             type = mime
             setPackage(pkg)
         }
@@ -1161,23 +1242,35 @@ private fun launchFeedbackEmailIntent(
         val spec = FeedbackEmailTargetResolver.buildAttachmentSendSpec(
             payload = built,
             target = target,
-            attachmentUri = attachmentUri.toString(),
+            attachmentUris = attachmentUris.map { it.toString() },
         )
-        runCatching {
-            context.grantUriPermission(target.packageName, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        for (attachmentUri in attachmentUris) {
+            runCatching {
+                context.grantUriPermission(target.packageName, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
-        val intent = spec.toIntent(attachmentUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = spec.toIntent(attachmentUris).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (context.tryStartActivity(intent)) return
     }
 
-    // Last resort only when no email client exposes a visible ACTION_SEND compose activity.
-    val fallbackSend = Intent(Intent.ACTION_SEND).apply {
-        type = stagedScreenshot.mimeType.ifBlank { FeedbackEmailTargetResolver.DEFAULT_IMAGE_MIME }
+    // Last resort only when no resolved email package supports the action/MIME.
+    val isMultiple = attachmentUris.size >= 2
+    val fallbackSend = Intent(if (isMultiple) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+        type = if (isMultiple) {
+            FeedbackEmailTargetResolver.commonMimeType(attachmentMimes)
+        } else {
+            attachmentMimes.first().ifBlank { FeedbackEmailTargetResolver.WILDCARD_MIME }
+        }
         putExtra(Intent.EXTRA_EMAIL, arrayOf(built.recipientEmail))
         putExtra(Intent.EXTRA_SUBJECT, built.subject)
         putExtra(Intent.EXTRA_TEXT, built.body)
-        putExtra(Intent.EXTRA_STREAM, attachmentUri)
-        clipData = ClipData.newRawUri(FeedbackEmailTargetResolver.CLIP_LABEL, attachmentUri)
+        if (isMultiple) {
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(attachmentUris))
+            clipData = buildFeedbackClipData(FeedbackEmailTargetResolver.CLIP_LABEL_MULTIPLE, attachmentUris)
+        } else {
+            putExtra(Intent.EXTRA_STREAM, attachmentUris.first())
+            clipData = ClipData.newRawUri(FeedbackEmailTargetResolver.CLIP_LABEL, attachmentUris.first())
+        }
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(
@@ -1186,7 +1279,7 @@ private fun launchFeedbackEmailIntent(
     )
 }
 
-private fun FeedbackSendIntentSpec.toIntent(streamUri: Uri): Intent {
+private fun FeedbackSendIntentSpec.toIntent(streamUris: List<Uri>): Intent {
     val spec = this
     val intent = Intent(spec.action)
     val explicitClass = spec.className
@@ -1199,11 +1292,24 @@ private fun FeedbackSendIntentSpec.toIntent(streamUri: Uri): Intent {
     intent.putExtra(Intent.EXTRA_EMAIL, spec.recipients.toTypedArray())
     intent.putExtra(Intent.EXTRA_SUBJECT, spec.subject)
     intent.putExtra(Intent.EXTRA_TEXT, spec.text)
-    intent.putExtra(Intent.EXTRA_STREAM, streamUri)
-    intent.clipData = ClipData.newRawUri(spec.clipLabel, streamUri)
+    if (streamUris.size >= 2) {
+        intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streamUris))
+        intent.clipData = buildFeedbackClipData(spec.clipLabel, streamUris)
+    } else if (streamUris.size == 1) {
+        intent.putExtra(Intent.EXTRA_STREAM, streamUris.first())
+        intent.clipData = ClipData.newRawUri(spec.clipLabel, streamUris.first())
+    }
     if (spec.grantReadUriPermission) intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    // spec.hasSelector is always false by contract: never set `selector` on an explicit ACTION_SEND.
+    // spec.hasSelector is always false by contract: never set `selector` on typed SEND/SEND_MULTIPLE.
     return intent
+}
+
+private fun buildFeedbackClipData(label: String, uris: List<Uri>): ClipData {
+    val clip = ClipData.newRawUri(label, uris.first())
+    for (i in 1 until uris.size) {
+        clip.addItem(ClipData.Item(uris[i]))
+    }
+    return clip
 }
 
 private fun Context.tryStartActivity(intent: Intent): Boolean =

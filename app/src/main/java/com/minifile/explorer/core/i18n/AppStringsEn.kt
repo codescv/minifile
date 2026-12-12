@@ -571,6 +571,8 @@ internal val APP_STRINGS_EN: Map<Str, String> = mapOf(
     Str.AGENT_FEEDBACK_REMOVE_IMAGE to "Remove image",
     Str.AGENT_FEEDBACK_ADD_IMAGE to "Add image",
     Str.AGENT_FEEDBACK_CHANGE_IMAGE to "Change image",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_TITLE to "Attach recent ~10 min diagnostic logs",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_SUBTITLE to "Includes recent app events, system log, and crash info (secrets redacted)",
     Str.AGENT_FEEDBACK_ENTER_VALID_EMAIL to "Please enter a valid Agent feedback email first",
     Str.AGENT_FEEDBACK_SEND_BTN to "Send to Agent",
     Str.AGENT_FEEDBACK_CHOOSER_TITLE to "Send feedback to Agent",

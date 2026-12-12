@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
+import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.gallery.CoreCropMath
 import com.minifile.explorer.core.gallery.EditExecutionPlan
 import com.minifile.explorer.core.gallery.EditPlanner
@@ -115,6 +116,10 @@ class ImageEditorEngine(
                 is EditExecutionPlan.LosslessVideoRemux -> throw MediaEditException(MediaEditErrorCode.UNSUPPORTED_FORMAT)
                 is EditExecutionPlan.LosslessExifJpeg -> executeLosslessExif(sourcePath, plan, safeReplace)
                 is EditExecutionPlan.ImageRegionDecodeEncode -> executeRegionEdit(sourcePath, sourceInfo, plan, safeReplace)
+            }
+        }.onFailure { err ->
+            Diag.breadcrumb(Diag.GALLERY) {
+                "edit failed scheme=${sourcePath.javaClass.simpleName} err=${err.javaClass.simpleName}: ${err.message}"
             }
         }
     }

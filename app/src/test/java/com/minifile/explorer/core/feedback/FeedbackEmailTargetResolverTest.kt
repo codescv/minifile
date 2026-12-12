@@ -1,17 +1,21 @@
 package com.minifile.explorer.core.feedback
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class FeedbackEmailTargetResolverTest {
 
     private val gmailCompose = ResolvedEmailActivity(
         FeedbackEmailTargetResolver.GMAIL_PACKAGE,
         "com.google.android.gm.ComposeActivityGmailExternal",
+    )
+    private val gmailSendMultiple = ResolvedEmailActivity(
+        FeedbackEmailTargetResolver.GMAIL_PACKAGE,
+        "com.google.android.gm.ComposeActivityGmailExternalMulti",
     )
     private val outlookCompose = ResolvedEmailActivity(
         "com.microsoft.office.outlook",
@@ -30,10 +34,10 @@ class FeedbackEmailTargetResolverTest {
 
     private fun payload() = AgentFeedbackBuilder.build(
         recipientEmail = "agent@example.com",
-        feedbackText = "ColorOS 弹出 分享1张图片",
-        metadata = FeedbackMetadata(versionName = "1.0.15", versionCode = 10015),
+        feedbackText = "Attach screenshot and diagnostic log",
+        metadata = FeedbackMetadata(versionName = "1.1.1", versionCode = 10101),
         screenshotName = "screenshot.png",
-        title = "发送反馈包含图片时弹出分享页面",
+        title = "Feedback with logs",
     )
 
     @Test
@@ -62,14 +66,12 @@ class FeedbackEmailTargetResolverTest {
         assertNull(FeedbackEmailTargetResolver.defaultEmailPackage(aospResolver, mailto))
         assertNull(FeedbackEmailTargetResolver.defaultEmailPackage(oplusResolver, mailto))
         assertNull(FeedbackEmailTargetResolver.defaultEmailPackage(null, mailto))
-        // OEM system namespace that is not a real mailto: handler → ignored.
         assertNull(
             FeedbackEmailTargetResolver.defaultEmailPackage(
                 ResolvedEmailActivity("com.oplus.share", "com.oplus.share.ShareEntry"),
                 mailto,
             ),
         )
-        // OEM email client that genuinely answers mailto: → trusted.
         val coloros = ResolvedEmailActivity("com.coloros.email", "com.coloros.email.ComposeActivity")
         assertEquals(
             "com.coloros.email",
@@ -88,17 +90,14 @@ class FeedbackEmailTargetResolverTest {
             listOf("com.microsoft.office.outlook", "com.google.android.gm", "com.tencent.androidqqmail"),
             FeedbackEmailTargetResolver.orderEmailPackages(outlookCompose, mailto),
         )
-        // Resolver as "default" (multiple apps, none chosen) → Gmail first.
         assertEquals(
             listOf("com.google.android.gm", "com.tencent.androidqqmail", "com.microsoft.office.outlook"),
             FeedbackEmailTargetResolver.orderEmailPackages(oplusResolver, mailto),
         )
-        // Gmail default → appears once.
         assertEquals(
             listOf("com.google.android.gm", "com.tencent.androidqqmail", "com.microsoft.office.outlook"),
             FeedbackEmailTargetResolver.orderEmailPackages(gmailCompose, mailto),
         )
-        // SENDTO fallback ordering without probing an absent Gmail.
         assertEquals(
             listOf("com.tencent.androidqqmail"),
             FeedbackEmailTargetResolver.orderEmailPackages(null, listOf(qqMailCompose), includeGmailIfInstalled = false),
@@ -106,47 +105,148 @@ class FeedbackEmailTargetResolverTest {
     }
 
     @Test
-    fun `send mime candidates fall back to image wildcard and rfc822`() {
+    fun `send mime candidates do not clamp text plain to image wildcard`() {
         assertEquals(
             listOf("image/jpeg", "image/*", "*/*", "message/rfc822"),
             FeedbackEmailTargetResolver.sendMimeCandidates("image/jpeg"),
         )
         assertEquals(
-            listOf("image/*", "*/*", "message/rfc822"),
+            listOf("text/plain", "text/*", "*/*", "message/rfc822"),
+            FeedbackEmailTargetResolver.sendMimeCandidates("text/plain"),
+        )
+        assertEquals(
+            listOf("*/*", "message/rfc822"),
             FeedbackEmailTargetResolver.sendMimeCandidates("  "),
+        )
+        assertEquals(
+            listOf("*/*", "message/rfc822"),
+            FeedbackEmailTargetResolver.sendMultipleMimeCandidates(listOf("image/png", "text/plain")),
+        )
+        assertEquals(
+            listOf("image/*", "*/*", "message/rfc822"),
+            FeedbackEmailTargetResolver.sendMultipleMimeCandidates(listOf("image/png", "image/jpeg")),
         )
     }
 
     @Test
-    fun `finds ACTION_SEND image activity inside discovered mailto packages in priority order`() {
-        val mailto = listOf(outlookCompose, gmailCompose, aospResolver)
-        val queried = mutableListOf<Pair<String, String>>()
-        val sendIndex = mapOf(
-            (FeedbackEmailTargetResolver.GMAIL_PACKAGE to "image/jpeg") to listOf(
-                ResolvedEmailActivity(FeedbackEmailTargetResolver.GMAIL_PACKAGE, "com.google.android.gm.ComposeActivityGmail"),
-                gmailCompose,
-            ),
-            // Outlook only declares */* for ACTION_SEND.
-            ("com.microsoft.office.outlook" to "*/*") to listOf(outlookCompose),
-        )
+    fun `single txt log attachment resolves ACTION_SEND text plain without probing image wildcard`() {
+        val mailto = listOf(gmailCompose)
+        val probes = mutableListOf<Triple<String, String, String>>()
         val targets = FeedbackEmailTargetResolver.resolveComposeTargets(
-            defaultMailto = oplusResolver,
+            defaultMailto = gmailCompose,
             mailtoActivities = mailto,
-            attachmentMime = "image/jpeg",
-        ) { pkg, mime ->
-            queried += pkg to mime
-            sendIndex[pkg to mime].orEmpty()
+            attachmentMimes = listOf("text/plain"),
+        ) { pkg, action, mime ->
+            probes += Triple(pkg, action, mime)
+            if (pkg == FeedbackEmailTargetResolver.GMAIL_PACKAGE &&
+                action == FeedbackEmailTargetResolver.ACTION_SEND &&
+                mime == "text/plain"
+            ) {
+                listOf(gmailCompose)
+            } else {
+                emptyList()
+            }
         }
 
         assertEquals(
             listOf(
-                EmailComposeTarget(FeedbackEmailTargetResolver.GMAIL_PACKAGE, gmailCompose.activityName, "image/jpeg"),
-                EmailComposeTarget("com.microsoft.office.outlook", outlookCompose.activityName, "image/jpeg"),
+                EmailComposeTarget(
+                    packageName = FeedbackEmailTargetResolver.GMAIL_PACKAGE,
+                    activityName = gmailCompose.activityName,
+                    mimeType = "text/plain",
+                    action = FeedbackEmailTargetResolver.ACTION_SEND,
+                ),
             ),
             targets,
         )
-        // Every probe is scoped to an email package; the system resolver package is never probed.
-        assertTrue(queried.none { it.first == "android" || it.first.startsWith("com.oplus") })
+        assertTrue(probes.none { it.third.startsWith("image/") })
+        assertTrue(probes.all { it.second == FeedbackEmailTargetResolver.ACTION_SEND })
+
+        val logUri = "content://com.minifile.explorer.fileprovider/feedback/minifile-android-diag-20261126-090512.txt"
+        val spec = FeedbackEmailTargetResolver.buildAttachmentSendSpec(payload(), targets.first(), listOf(logUri))
+        assertEquals(FeedbackEmailTargetResolver.ACTION_SEND, spec.action)
+        assertEquals("text/plain", spec.mimeType)
+        assertEquals(listOf(logUri), spec.streamUris)
+        assertEquals(logUri, spec.streamUri)
+        assertEquals("feedback_attachment", spec.clipLabel)
+        assertTrue(spec.grantReadUriPermission)
+        assertFalse(spec.hasSelector)
+    }
+
+    @Test
+    fun `multiple mixed attachments resolve distinct ACTION_SEND_MULTIPLE activity and skip unsupported package`() {
+        val mailto = listOf(outlookCompose, gmailCompose, qqMailCompose, aospResolver)
+        val queried = mutableListOf<Triple<String, String, String>>()
+
+        // Outlook (default) supports only ACTION_SEND, NOT ACTION_SEND_MULTIPLE -> skipped!
+        // Gmail uses a distinct activity for ACTION_SEND_MULTIPLE.
+        val targets = FeedbackEmailTargetResolver.resolveComposeTargets(
+            defaultMailto = outlookCompose,
+            mailtoActivities = mailto,
+            attachmentMimes = listOf("image/jpeg", "text/plain"),
+        ) { pkg, action, mime ->
+            queried += Triple(pkg, action, mime)
+            when {
+                pkg == outlookCompose.packageName && action == FeedbackEmailTargetResolver.ACTION_SEND -> listOf(outlookCompose)
+                pkg == FeedbackEmailTargetResolver.GMAIL_PACKAGE &&
+                    action == FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE &&
+                    mime == "*/*" -> listOf(gmailSendMultiple)
+                pkg == qqMailCompose.packageName &&
+                    action == FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE &&
+                    mime == "*/*" -> listOf(qqMailCompose)
+                else -> emptyList()
+            }
+        }
+
+        assertEquals(
+            listOf(
+                EmailComposeTarget(
+                    packageName = FeedbackEmailTargetResolver.GMAIL_PACKAGE,
+                    activityName = gmailSendMultiple.activityName,
+                    mimeType = "*/*",
+                    action = FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE,
+                ),
+                EmailComposeTarget(
+                    packageName = qqMailCompose.packageName,
+                    activityName = qqMailCompose.activityName,
+                    mimeType = "*/*",
+                    action = FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE,
+                ),
+            ),
+            targets,
+        )
+        assertTrue(queried.all { it.second == FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE })
+        assertTrue(queried.none { it.first == "android" })
+
+        val uris = listOf(
+            "content://com.minifile.explorer.fileprovider/feedback/fb_1_screenshot.jpg",
+            "content://com.minifile.explorer.fileprovider/feedback/minifile-android-diag-20261126-090512.txt",
+        )
+        val p = payload()
+        val spec = FeedbackEmailTargetResolver.buildAttachmentSendSpec(p, targets.first(), uris)
+        assertEquals(FeedbackEmailTargetResolver.ACTION_SEND_MULTIPLE, spec.action)
+        assertEquals(FeedbackEmailTargetResolver.GMAIL_PACKAGE, spec.packageName)
+        assertEquals(gmailSendMultiple.activityName, spec.className)
+        assertEquals("*/*", spec.mimeType)
+        assertEquals(listOf("agent@example.com"), spec.recipients)
+        assertEquals(p.subject, spec.subject)
+        assertEquals(p.body, spec.text)
+        assertEquals(uris, spec.streamUris)
+        assertEquals("feedback_attachments", spec.clipLabel)
+        assertTrue(spec.grantReadUriPermission)
+        assertFalse(spec.hasSelector)
+    }
+
+    @Test
+    fun `when no email package supports ACTION_SEND_MULTIPLE targets are empty triggering chooser fallback`() {
+        val targets = FeedbackEmailTargetResolver.resolveComposeTargets(
+            defaultMailto = gmailCompose,
+            mailtoActivities = listOf(gmailCompose, outlookCompose),
+            attachmentMimes = listOf("image/png", "text/plain"),
+        ) { _, action, _ ->
+            if (action == FeedbackEmailTargetResolver.ACTION_SEND) listOf(gmailCompose) else emptyList()
+        }
+        assertTrue(targets.isEmpty())
     }
 
     @Test
@@ -156,7 +256,8 @@ class FeedbackEmailTargetResolverTest {
             packageName = pkg,
             attachmentMime = "image/png",
             mailtoActivities = emptyList(),
-        ) { p, mime ->
+        ) { p, action, mime ->
+            assertEquals(FeedbackEmailTargetResolver.ACTION_SEND, action)
             when (mime) {
                 "image/png" -> listOf(ResolvedEmailActivity(p, "com.example.mail.ResolverActivity"))
                 "message/rfc822" -> listOf(
@@ -166,48 +267,14 @@ class FeedbackEmailTargetResolverTest {
                 else -> emptyList()
             }
         }
-        assertEquals(EmailComposeTarget(pkg, "com.example.mail.Compose", "message/rfc822"), target)
-    }
-
-    @Test
-    fun `uninstalled Gmail without send activity is dropped`() {
-        val targets = FeedbackEmailTargetResolver.resolveComposeTargets(
-            defaultMailto = null,
-            mailtoActivities = listOf(qqMailCompose),
-            attachmentMime = "image/jpeg",
-        ) { pkg, _ -> if (pkg == qqMailCompose.packageName) listOf(qqMailCompose) else emptyList() }
-        assertEquals(listOf(qqMailCompose.packageName), targets.map { it.packageName })
-        assertTrue(
-            FeedbackEmailTargetResolver.resolveComposeTargets(null, emptyList(), "image/jpeg") { _, _ -> emptyList() }
-                .isEmpty(),
+        assertEquals(
+            EmailComposeTarget(pkg, "com.example.mail.Compose", "message/rfc822", FeedbackEmailTargetResolver.ACTION_SEND),
+            target,
         )
     }
 
     @Test
-    fun `attachment send spec is explicit ACTION_SEND with extras grant flag and no selector`() {
-        val p = payload()
-        val uri = "content://com.minifile.explorer.fileprovider/feedback_cache/screenshot.jpg"
-        val spec = FeedbackEmailTargetResolver.buildAttachmentSendSpec(
-            payload = p,
-            target = EmailComposeTarget(FeedbackEmailTargetResolver.GMAIL_PACKAGE, gmailCompose.activityName, "image/jpeg"),
-            attachmentUri = uri,
-        )
-        assertEquals("android.intent.action.SEND", spec.action)
-        assertEquals("com.google.android.gm", spec.packageName)
-        assertEquals("com.google.android.gm.ComposeActivityGmailExternal", spec.className)
-        assertEquals("image/jpeg", spec.mimeType)
-        assertEquals(listOf("agent@example.com"), spec.recipients)
-        assertEquals(p.subject, spec.subject)
-        assertTrue(spec.subject.startsWith("minifile: [v1.0.15]"))
-        assertEquals(p.body, spec.text)
-        assertEquals(uri, spec.streamUri)
-        assertEquals("feedback_attachment", spec.clipLabel)
-        assertTrue(spec.grantReadUriPermission)
-        assertFalse(spec.hasSelector)
-    }
-
-    @Test
-    fun `blank activity name falls back to package scoped intent and blank mime to image wildcard`() {
+    fun `blank activity name falls back to package scoped intent and blank mime to wildcard`() {
         val spec = FeedbackEmailTargetResolver.buildAttachmentSendSpec(
             payload = payload(),
             target = EmailComposeTarget("com.example.mail", "", ""),
@@ -215,30 +282,42 @@ class FeedbackEmailTargetResolverTest {
         )
         assertEquals("com.example.mail", spec.packageName)
         assertNull(spec.className)
-        assertEquals("image/*", spec.mimeType)
+        assertEquals("*/*", spec.mimeType)
         assertFalse(spec.hasSelector)
     }
 
     @Test
-    fun `manifest queries and ToolsScreen launcher target email compose directly without selector`() {
+    fun `manifest queries file_paths and ToolsScreen launcher satisfy multi-attachment contract`() {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
         while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
             root = root.parentFile
         }
         val repoRoot = checkNotNull(root) { "Could not locate repository root" }
         val manifest = File(repoRoot, "app/src/main/AndroidManifest.xml").readText()
+        val filePaths = File(repoRoot, "app/src/main/res/xml/file_paths.xml").readText()
         val tools = File(repoRoot, "app/src/main/java/com/minifile/explorer/ui/screens/ToolsScreen.kt").readText()
 
         assertTrue(manifest.contains("<queries>"))
-        assertTrue(manifest.contains("<data android:scheme=\"mailto\" />"))
-        assertTrue(manifest.contains("<data android:mimeType=\"image/*\" />"))
-        assertTrue(manifest.contains("<data android:mimeType=\"*/*\" />"))
-        assertTrue(manifest.contains("<data android:mimeType=\"message/rfc822\" />"))
+        assertTrue(manifest.contains("android.intent.action.SENDTO"))
+        assertTrue(manifest.contains("android.intent.action.VIEW"))
+        assertTrue(manifest.contains("""<data android:scheme="mailto" />"""))
+        assertTrue(manifest.contains("android.intent.action.SEND"))
+        assertTrue(manifest.contains("android.intent.action.SEND_MULTIPLE"))
+        assertTrue(manifest.contains("""<data android:mimeType="image/*" />"""))
+        assertTrue(manifest.contains("""<data android:mimeType="text/plain" />"""))
+        assertTrue(manifest.contains("""<data android:mimeType="*/*" />"""))
+        assertTrue(manifest.contains("""<data android:mimeType="message/rfc822" />"""))
+        assertTrue(manifest.contains("""<package android:name="com.google.android.gm" />"""))
+
+        assertTrue(filePaths.contains("""path="feedback/""""))
 
         assertTrue(tools.contains("FeedbackEmailTargetResolver.resolveComposeTargets("))
         assertTrue(tools.contains("context.grantUriPermission(target.packageName, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)"))
         assertTrue(tools.contains("intent.component = ComponentName(spec.packageName, explicitClass)"))
-        // The v1.0.15 ACTION_SEND + mailto: selector combo must be gone.
+        assertTrue(tools.contains("Intent.ACTION_SEND_MULTIPLE"))
+        assertTrue(tools.contains("putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streamUris))"))
+        assertTrue(tools.contains("clip.addItem(ClipData.Item(uris[i]))"))
+        assertTrue(tools.contains("var includeRecentLogs by rememberSaveable { mutableStateOf(true) }"))
         assertFalse(tools.contains("selector = Intent(Intent.ACTION_SENDTO"))
         assertFalse(tools.contains("useMailtoSelector"))
     }

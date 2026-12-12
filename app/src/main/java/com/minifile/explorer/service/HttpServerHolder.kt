@@ -83,7 +83,7 @@ object HttpServerHolder {
             downloadsCount = 0,
             lastError = null,
         )
-        Diag.log(Diag.HTTP) { "server started port=$port lanIps=$lanIps" }
+        Diag.breadcrumb(Diag.HTTP) { "server started port=$port lanIps=${lanIps.size}" }
         appendLogLocked("server", "HTTP server started on port $port")
     }
 
@@ -103,7 +103,7 @@ object HttpServerHolder {
     }
 
     fun markStopped(errorMessage: String? = null) = synchronized(lock) {
-        Diag.log(Diag.HTTP) { "server stopped wasRunning=${_state.value.isRunning} error=${errorMessage ?: "-"}" }
+        Diag.breadcrumb(Diag.HTTP) { "server stopped wasRunning=${_state.value.isRunning} error=${errorMessage ?: "-"}" }
         if (_state.value.isRunning) {
             appendLogLocked("server", errorMessage ?: "HTTP server stopped")
         }

@@ -571,6 +571,8 @@ internal val APP_STRINGS_ZH: Map<Str, String> = mapOf(
     Str.AGENT_FEEDBACK_REMOVE_IMAGE to "移除图片",
     Str.AGENT_FEEDBACK_ADD_IMAGE to "添加图片",
     Str.AGENT_FEEDBACK_CHANGE_IMAGE to "更换图片",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_TITLE to "附带最近约 10 分钟诊断日志",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_SUBTITLE to "包含近期运行事件、系统日志与崩溃信息（敏感信息自动脱敏）",
     Str.AGENT_FEEDBACK_ENTER_VALID_EMAIL to "请先填写有效的 Agent 反馈邮箱",
     Str.AGENT_FEEDBACK_SEND_BTN to "发送反馈给 Agent",
     Str.AGENT_FEEDBACK_CHOOSER_TITLE to "发送反馈给 Agent",

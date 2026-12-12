@@ -571,6 +571,8 @@ internal val APP_STRINGS_JA: Map<Str, String> = mapOf(
     Str.AGENT_FEEDBACK_REMOVE_IMAGE to "画像を削除",
     Str.AGENT_FEEDBACK_ADD_IMAGE to "画像を追加",
     Str.AGENT_FEEDBACK_CHANGE_IMAGE to "画像を変更",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_TITLE to "直近約10分間の診断ログを添付",
+    Str.AGENT_FEEDBACK_INCLUDE_LOGS_SUBTITLE to "最近のアプリ動作・システムログ・クラッシュ情報を含みます（機密情報は自動マスク）",
     Str.AGENT_FEEDBACK_ENTER_VALID_EMAIL to "先に有効な Agent フィードバック用メールアドレスを入力してください",
     Str.AGENT_FEEDBACK_SEND_BTN to "Agent へ送信",
     Str.AGENT_FEEDBACK_CHOOSER_TITLE to "Agent へフィードバックを送信",

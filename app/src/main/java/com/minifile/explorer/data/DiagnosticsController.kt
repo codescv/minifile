@@ -4,13 +4,18 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Process
 import androidx.core.content.FileProvider
 import com.minifile.explorer.BuildConfig
+import com.minifile.explorer.core.diag.AndroidLogcatReader
+import com.minifile.explorer.core.diag.CrashLogRecorder
 import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.diag.DiagnosticEnvironment
 import com.minifile.explorer.core.diag.DiagnosticExport
 import com.minifile.explorer.core.diag.DiagnosticLogStats
 import com.minifile.explorer.core.diag.DiagnosticLogger
+import com.minifile.explorer.core.diag.ProcessLogcatReader
+import com.minifile.explorer.core.diag.RecentDiagRingBuffer
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.Str
 import com.minifile.explorer.service.FtpServerHolder
@@ -41,11 +46,12 @@ class DiagnosticsController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val logger = DiagnosticLogger(File(appContext.filesDir, LOG_DIR))
+    val ringBuffer = RecentDiagRingBuffer()
     val stats: StateFlow<DiagnosticLogStats> = logger.stats
 
-    /** Installs the logger and applies the persisted toggle (also on every later change, from any writer). */
+    /** Installs the logger and always-on in-memory ring buffer, syncing the opt-in disk toggle. */
     fun start() {
-        Diag.install(logger)
+        Diag.install(logger, ringBuffer)
         scope.launch {
             var first = true
             settingsRepository.settings
@@ -85,6 +91,46 @@ class DiagnosticsController(
 
     /** Clipboard copy: capped at [DiagnosticExport.CLIPBOARD_MAX_CHARS] so `TransactionTooLargeException` can't happen. */
     suspend fun clipboardText(): String = exportText(DiagnosticExport.CLIPBOARD_MAX_CHARS)
+
+    /**
+     * Collects recent (~10 min) diagnostic logs on demand for Agent Feedback:
+     * merges always-on in-memory breadcrumbs + optional recent 10-min verbose disk log tail +
+     * ≤30 min previous crash + 10-min process logcat, capped at ≤ 192 KiB UTF-8.
+     */
+    suspend fun buildFeedbackLogText(
+        subject: String,
+        userTitle: String,
+        userDescription: String,
+        logcatReader: ProcessLogcatReader = AndroidLogcatReader(),
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val env = environment()
+        val ringLines = ringBuffer.snapshotRecent(nowMs = nowMs)
+        val diskTailLines = logger.readRecentTail(nowMs = nowMs)
+        val previousCrash = CrashLogRecorder.readRecentCrash(
+            crashFile = CrashLogRecorder.crashFileIn(appContext.filesDir),
+            nowMs = nowMs,
+        )
+        val systemLogs = logcatReader.readRecent(pid = Process.myPid())
+        val content = DiagnosticExport.composeFeedbackLog(
+            subject = subject,
+            userTitle = userTitle,
+            userDescription = userDescription,
+            env = env,
+            generatedAtMs = nowMs,
+            zone = zone,
+            ringStats = ringBuffer.stats(),
+            ringLines = ringLines,
+            verboseDiskTailLines = diskTailLines,
+            previousCrash = previousCrash,
+            systemLogLines = systemLogs,
+            localeTag = AppI18n.currentLanguage.value.localeTag,
+            uptimeMs = (nowMs - Diag.processStartMs).coerceAtLeast(0L),
+        )
+        val fileName = DiagnosticExport.exportFileName(nowMs, zone)
+        fileName to content
+    }
 
     /** Writes `cacheDir/diag_export/minifile-android-diag-<stamp>.txt` (previous exports are removed first). */
     suspend fun writeExportFile(): File = withContext(Dispatchers.IO) {

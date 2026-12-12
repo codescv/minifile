@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.gallery.BrowseLens
 import com.minifile.explorer.core.gallery.FolderLensOverride
 import com.minifile.explorer.core.gallery.GalleryMutation
@@ -473,6 +474,9 @@ class MainViewModel internal constructor(
     }
 
     fun selectTab(tab: MainTab) {
+        if (_activeTab.value != tab) {
+            Diag.breadcrumb(Diag.APP) { "tab=${tab.name}" }
+        }
         overlayBackStack.clear()
         _overlay.value = null
         _activeTab.value = tab

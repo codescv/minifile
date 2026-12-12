@@ -1,5 +1,6 @@
 package com.minifile.explorer.service
 
+import com.minifile.explorer.core.diag.Diag
 import com.minifile.explorer.core.ftp.FtpEvent
 import com.minifile.explorer.core.ftp.TransferDirection
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,7 @@ object FtpServerHolder {
             downloadsCount = 0,
             lastError = null,
         )
+        Diag.breadcrumb(Diag.FTP) { "server started port=$port lanIps=${lanIps.size}" }
         appendLogLocked("server", "FTP server started on port $port")
     }
 
@@ -78,6 +80,9 @@ object FtpServerHolder {
     }
 
     fun markStopped(errorMessage: String? = null) = synchronized(lock) {
+        if (_state.value.isRunning || errorMessage != null) {
+            Diag.breadcrumb(Diag.FTP) { "server stopped wasRunning=${_state.value.isRunning} error=${errorMessage ?: "-"}" }
+        }
         if (_state.value.isRunning) {
             appendLogLocked("server", errorMessage ?: "FTP server stopped")
         }
