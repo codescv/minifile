@@ -265,6 +265,26 @@ class LocalOnlyHotspotManager(
     }
 
     private fun applyGate(info: HotspotInfo) {
+        applyGateEndpoint(info)
+        val tok = info.token
+        when {
+            tok != null && info.purpose == HotspotPurpose.BLE_SENDER -> {
+                gate.clearSessionToken()
+                gate.armAnnounceToken(tok)
+            }
+            tok != null && (info.purpose == HotspotPurpose.BLE_RECEIVER || info.purpose == HotspotPurpose.DIRECT) -> {
+                gate.clearAnnounceToken()
+                gate.armSessionToken(tok)
+            }
+            else -> {
+                gate.clearSessionToken()
+                gate.clearAnnounceToken()
+            }
+        }
+    }
+
+    /** Updates hotspot interface binding / confinement / open-announce without touching armed session/announce tokens. */
+    private fun applyGateEndpoint(info: HotspotInfo) {
         val bindIp: Inet4Address? = info.hostIp.takeIf { it.isNotEmpty() }
             ?.let { runCatching { InetAddress.getByName(it) as? Inet4Address }.getOrNull() }
         gate.hotspotBindIp = bindIp
@@ -272,15 +292,6 @@ class LocalOnlyHotspotManager(
         gate.confineToHotspot = httpStartedForHotspot && bindIp != null
         // Hotspot Direct: an iPhone that joined via the Camera `WIFI:` QR announces without a token (spec §2.4).
         gate.setOpenAnnounce(info.purpose == HotspotPurpose.DIRECT && bindIp != null)
-        gate.clearSessionToken()
-        gate.clearAnnounceToken()
-        val tok = info.token
-        if (tok != null) {
-            when (info.purpose) {
-                HotspotPurpose.BLE_SENDER -> gate.armAnnounceToken(tok)
-                HotspotPurpose.BLE_RECEIVER, HotspotPurpose.DIRECT -> gate.armSessionToken(tok)
-            }
-        }
         peerDiscoveryHolder.setLocalHotspot(
             bindIp?.let { LocalHotspotBinding(info.ifaceName, it, info.prefixLength) },
         )
@@ -396,7 +407,7 @@ class LocalOnlyHotspotManager(
             if (latest.hostIp.isNotEmpty()) return
             val updated = latest.copy(hostIp = ep.ipv4, prefixLength = ep.prefixLength, ifaceName = ep.interfaceName)
             Diag.log(Diag.HOTSPOT) { "endpoint $reason: ${ep.interfaceName} ${ep.ipv4}/${ep.prefixLength}" }
-            applyGate(updated)
+            applyGateEndpoint(updated)
             _state.value = HotspotState.Active(updated)
         }
     }

@@ -104,6 +104,8 @@ sealed interface HttpEvent {
         val deviceName: String,
         val totalFiles: Int,
         val totalBytes: Long,
+        /** `true` when `POST /api/peer/begin` matched an armed BLE/hotspot token (skipped Require Approval). */
+        val tokenGated: Boolean = false,
     ) : HttpEvent
 
     data class PeerProgress(
@@ -178,6 +180,8 @@ class HttpFileServerEngine(
     private val peerBeginApprover: ((PeerBeginOffer) -> Boolean)? = null,
     /** Provides the active app language for the built-in HTML/JS Web UI. */
     private val languageProvider: () -> ResolvedLanguage = { AppI18n.currentLanguage.value },
+    /** Clock used for peer session timestamps and idle expiry (injectable for tests). */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val pathResolver = FtpPathResolver(config.root, fs)
     private val sortComparator = SortSpec().comparator()
@@ -210,6 +214,7 @@ class HttpFileServerEngine(
         val startedAtMs: Long,
         @Volatile var lastActiveMs: Long = startedAtMs,
         val tokenGated: Boolean = false,
+        val matchedToken: String? = null,
     ) {
         var completedFiles: Int = 0
         var completedBytes: Long = 0L
@@ -284,11 +289,11 @@ class HttpFileServerEngine(
                 break
             }
             if (!running.get()) break
-            sweepExpiredPeerSessions(System.currentTimeMillis())
+            sweepExpiredPeerSessions(clock())
         }
     }
 
-    internal fun sweepExpiredPeerSessions(nowMs: Long = System.currentTimeMillis()) {
+    internal fun sweepExpiredPeerSessions(nowMs: Long = clock()) {
         val expired = ArrayList<PeerReceiveSession>()
         val expiredTemps = ArrayList<VfsPath>()
         synchronized(peerSessionLock) {
@@ -323,6 +328,7 @@ class HttpFileServerEngine(
             }
         }
         for (s in expired) {
+            clearMatchedSessionToken(s)
             val elapsed = (nowMs - s.startedAtMs).coerceAtLeast(1L)
             _events.tryEmit(
                 HttpEvent.PeerSessionEnd(
@@ -348,7 +354,7 @@ class HttpFileServerEngine(
      * - Emits [HttpEvent.PeerSessionEnd] with `cancelled = true`
      */
     fun cancelSession(sessionId: String): Boolean {
-        val now = System.currentTimeMillis()
+        val now = clock()
         var cancelledSession: PeerReceiveSession? = null
         val socketsToClose = ArrayList<Socket>()
         val tempsToDelete = ArrayList<VfsPath>()
@@ -386,6 +392,7 @@ class HttpFileServerEngine(
         }
 
         val target = cancelledSession ?: return false
+        clearMatchedSessionToken(target)
         val elapsed = (now - target.startedAtMs).coerceAtLeast(1L)
         _events.tryEmit(
             HttpEvent.PeerSessionEnd(
@@ -506,6 +513,7 @@ class HttpFileServerEngine(
 
         val now = System.currentTimeMillis()
         for (s in abortedSessions) {
+            clearMatchedSessionToken(s)
             _events.tryEmit(
                 HttpEvent.PeerSessionEnd(
                     sessionId = s.id,
@@ -1341,11 +1349,12 @@ class HttpFileServerEngine(
         val bodyInfo = prepareRequestBody(headers, input, sendContinueIfNeeded = false)
         drainSmallBodyIfBounded(bodyInfo)
 
-        val now = System.currentTimeMillis()
+        val now = clock()
         sweepExpiredPeerSessions(now)
 
-        // Spec §2.4 token gate: while a BLE / Files-QR hotspot session is armed, `tok` must match (constant-time).
-        val gate = hotspotGate.checkBeginToken(query["tok"]?.trim())
+        // Spec §2.4 token gate: while a BLE / Files-QR session is armed, `tok` must match (constant-time).
+        val providedTok = query["tok"]?.trim()
+        val gate = hotspotGate.checkBeginToken(providedTok)
         Diag.log(Diag.PEER) {
             "recv /api/peer/begin <- $clientIp device=${query["device"].orEmpty()} files=${query["files"].orEmpty()} " +
                 "bytes=${query["bytes"].orEmpty()} tok=${query["tok"].orEmpty()} gate=$gate"
@@ -1386,6 +1395,7 @@ class HttpFileServerEngine(
             expectedBytes = expectedBytes,
             startedAtMs = now,
             tokenGated = gate == HotspotSessionGate.BeginGate.MATCHED,
+            matchedToken = if (gate == HotspotSessionGate.BeginGate.MATCHED) providedTok else null,
         )
 
         synchronized(peerSessionLock) {
@@ -1404,6 +1414,7 @@ class HttpFileServerEngine(
                 deviceName = senderDevice,
                 totalFiles = expectedFiles,
                 totalBytes = expectedBytes,
+                tokenGated = session.tokenGated,
             ),
         )
 
@@ -1425,6 +1436,16 @@ class HttpFileServerEngine(
             closeConnection = closeAfter,
         )
         return !closeAfter
+    }
+
+    private fun clearMatchedSessionToken(session: PeerReceiveSession) {
+        if (!session.tokenGated) return
+        val tok = session.matchedToken
+        if (tok != null) {
+            hotspotGate.clearSessionTokenIfMatches(tok)
+        } else {
+            hotspotGate.clearSessionToken()
+        }
     }
 
     /**
@@ -1961,9 +1982,9 @@ class HttpFileServerEngine(
             }
         }
 
-        if (endedSession?.tokenGated == true) {
+        endedSession?.let { ended ->
             // Spec §2.4: the session token is cleared on `end` so LAN transfers are never left 403-locked.
-            hotspotGate.clearSessionToken()
+            clearMatchedSessionToken(ended)
         }
 
         if (endedSession != null) {
@@ -2002,7 +2023,9 @@ class HttpFileServerEngine(
     }
 
     private fun lookupActiveSessionOrThrow(sessionId: String): PeerReceiveSession {
-        val now = System.currentTimeMillis()
+        val now = clock()
+        var expiredSession: PeerReceiveSession? = null
+        val expiredTemps = ArrayList<VfsPath>()
         synchronized(peerSessionLock) {
             if (sessionId in cancelledPeerSessions) {
                 throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
@@ -2014,12 +2037,43 @@ class HttpFileServerEngine(
             }
             if (session.activeSockets.isEmpty() && now - session.lastActiveMs > PEER_SESSION_IDLE_TIMEOUT_MS) {
                 livePeerSessions.remove(sessionId)
-                session.ended = true
-                throw HttpStatusException(408, "Request Timeout", "Peer transfer session expired")
+                if (!session.ended) {
+                    session.ended = true
+                    expiredSession = session
+                    expiredTemps.addAll(session.activeTempFiles)
+                    session.activeTempFiles.clear()
+                }
+            } else {
+                session.lastActiveMs = now
+                return session
             }
-            session.lastActiveMs = now
-            return session
         }
+        if (expiredTemps.isNotEmpty()) {
+            runBlocking {
+                for (tp in expiredTemps) {
+                    inFlightTempFiles.remove(tp)
+                    runCatching { fs.delete(tp) }
+                }
+            }
+        }
+        expiredSession?.let { s ->
+            clearMatchedSessionToken(s)
+            val elapsed = (now - s.startedAtMs).coerceAtLeast(1L)
+            _events.tryEmit(
+                HttpEvent.PeerSessionEnd(
+                    sessionId = s.id,
+                    clientIp = s.clientIp,
+                    deviceName = s.deviceName,
+                    files = s.completedFiles,
+                    bytes = s.completedBytes,
+                    durationMs = elapsed,
+                    ok = false,
+                    cancelled = false,
+                    error = "Idle timeout",
+                ),
+            )
+        }
+        throw HttpStatusException(408, "Request Timeout", "Peer transfer session expired")
     }
 
     private suspend fun ensurePeerDirectoryChain(subSegments: List<String>): ResolvedHttpPath {

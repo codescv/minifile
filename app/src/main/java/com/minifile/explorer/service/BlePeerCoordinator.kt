@@ -267,6 +267,8 @@ class BlePeerCoordinator(
         /** Listening L2CAP server (API 29+) whose PSM went out in `ack`; closed after one accept or on any end. */
         @Volatile var l2capServer: BluetoothServerSocket? = null,
         @Volatile var l2capSocket: BluetoothSocket? = null,
+        /** Correlated HTTP `/api/peer/begin` session id once this BLE offer transitions to Wi-Fi/hotspot HTTP. */
+        @Volatile var httpSessionId: String? = null,
     )
 
     @Volatile
@@ -753,7 +755,7 @@ class BlePeerCoordinator(
                 val sess = incomingSession
                 if (sess != null && sess.device.address == device.address && !sess.accepted) {
                     // Central vanished before the user decided: drop the prompt.
-                    endIncomingSession(error = null)
+                    endIncomingSession(error = null, expected = sess)
                 }
             }
         }
@@ -916,15 +918,14 @@ class BlePeerCoordinator(
                 } else {
                     "${sess.hello.name}: ${msg.code}"
                 }
-                endIncomingSession(error = error)
+                endIncomingSession(error = error, expected = sess)
             }
             else -> Unit
         }
     }
 
     private suspend fun onHello(device: BluetoothDevice, hello: HotspotLinkMessage.Hello) {
-        val current = incomingSession
-        if (current != null || negotiationJob?.isActive == true) {
+        if (synchronized(lock) { incomingSession != null || negotiationJob?.isActive == true }) {
             notifyMessage(device, HotspotLinkMessage.Decline(HotspotLinkMessage.DECLINE_BUSY))
             return
         }
@@ -939,7 +940,18 @@ class BlePeerCoordinator(
         }
         val reqId = requestIds.getAndIncrement()
         val sess = IncomingSession(reqId, device, hello)
-        incomingSession = sess
+        val claimed = synchronized(lock) {
+            if (incomingSession != null || negotiationJob?.isActive == true) {
+                false
+            } else {
+                incomingSession = sess
+                true
+            }
+        }
+        if (!claimed) {
+            notifyMessage(device, HotspotLinkMessage.Decline(HotspotLinkMessage.DECLINE_BUSY))
+            return
+        }
         refreshAdvertisedFlags()
         val req = IncomingBleRequest(
             requestId = reqId,
@@ -965,11 +977,11 @@ class BlePeerCoordinator(
         when (accepted) {
             null -> {
                 notifyMessage(device, HotspotLinkMessage.Decline(HotspotLinkMessage.DECLINE_TIMEOUT))
-                endIncomingSession(error = null)
+                endIncomingSession(error = null, expected = sess)
             }
             false -> {
                 notifyMessage(device, HotspotLinkMessage.Decline(HotspotLinkMessage.DECLINE_USER))
-                endIncomingSession(error = null)
+                endIncomingSession(error = null, expected = sess)
             }
             true -> {
                 sess.accepted = true
@@ -984,10 +996,33 @@ class BlePeerCoordinator(
                     if (psm in 1..65535) {
                         0 // HTTP could not start: Bluetooth (L2CAP) can still deliver the files.
                     } else {
-                        notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_LOHS_FAILED))
-                        endIncomingSession(error = e.message ?: AppI18n.current()[Str.BLE_COULD_NOT_START_RECEIVING])
+                        if (incomingSession === sess) {
+                            notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_LOHS_FAILED))
+                        }
+                        endIncomingSession(error = e.message ?: AppI18n.current()[Str.BLE_COULD_NOT_START_RECEIVING], expected = sess)
                         return
                     }
+                }
+                // Atomically verify the session is still live and arm its single-use pre-approved token BEFORE sending
+                // `ack` (mirrors iOS `onPrepareLocalHttpReceiver`): when the sender short-circuits over shared Wi-Fi
+                // (`LinkMode.LAN`), its `POST /api/peer/begin?tok=...` matches without prompting a second time and
+                // without 403-locking unrelated plain-LAN transfers.
+                val stillActive = synchronized(lock) {
+                    if (incomingSession !== sess) {
+                        false
+                    } else {
+                        if (port in 1..65535 && hello.tok.isNotBlank()) {
+                            HttpServerHolder.hotspotGate.armPreApprovedBeginToken(hello.tok)
+                        }
+                        true
+                    }
+                }
+                if (!stillActive) {
+                    closeL2capServer(sess)
+                    if (sess.httpStartedHere && !sess.hostedHotspot && synchronized(lock) { incomingSession == null }) {
+                        runCatching { FtpServerService.stopHttp(appContext) }
+                    }
+                    return
                 }
                 val ack = HotspotLinkMessage.Ack(
                     id = s.peerDeviceId,
@@ -999,16 +1034,17 @@ class BlePeerCoordinator(
                     psm = psm,
                 )
                 if (!notifyMessage(device, ack)) {
-                    endIncomingSession(error = AppI18n.current()[Str.BLE_LINK_LOST])
+                    endIncomingSession(error = AppI18n.current()[Str.BLE_LINK_LOST], expected = sess)
                     return
                 }
+                if (incomingSession !== sess) return
                 updateReceiverUi(sess, AppI18n.current().format(Str.BLE_WAITING_FOR_FMT, req.fromName))
                 // Whole negotiation is bounded (240 s) so an aborted handshake never lingers.
                 scope.launch {
                     delay(NEGOTIATION_TIMEOUT_MS)
                     if (incomingSession === sess && _linkUi.value?.finished != true) {
                         val receiving = receivingSession === sess
-                        if (!receiving) endIncomingSession(error = AppI18n.current()[Str.BLE_TIMED_OUT])
+                        if (!receiving) endIncomingSession(error = AppI18n.current()[Str.BLE_TIMED_OUT], expected = sess)
                     }
                 }
             }
@@ -1033,7 +1069,7 @@ class BlePeerCoordinator(
             LinkMode.L2CAP -> {
                 if (sess.l2capServer == null && sess.l2capSocket == null) {
                     notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_BUSY))
-                    endIncomingSession(error = AppI18n.current()[Str.BLE_DIRECT_UNAVAILABLE])
+                    endIncomingSession(error = AppI18n.current()[Str.BLE_DIRECT_UNAVAILABLE], expected = sess)
                     return
                 }
                 if (sess.l2capSocket == null) updateReceiverUi(sess, AppI18n.current()[Str.BLE_CONNECTING_BT])
@@ -1043,7 +1079,7 @@ class BlePeerCoordinator(
                 if (!canHostHotspot()) {
                     // Tell the sender precisely why instead of a generic "could not start a hotspot".
                     notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_PERM))
-                    endIncomingSession(error = receiverHotspotBlockerMessage())
+                    endIncomingSession(error = receiverHotspotBlockerMessage(), expected = sess)
                     return
                 }
                 updateReceiverUi(sess, AppI18n.current()[Str.STARTING_HOTSPOT])
@@ -1052,11 +1088,27 @@ class BlePeerCoordinator(
                     hotspotManager.start(HotspotPurpose.BLE_RECEIVER, sess.hello.tok)
                 } catch (e: Exception) {
                     Diag.log(Diag.BLE) { "receiver lohs-r hotspot failed: ${e.message.orEmpty()}" }
-                    notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_LOHS_FAILED))
-                    endIncomingSession(error = e.message ?: AppI18n.current()[Str.BLE_HOTSPOT_FAILED])
+                    if (incomingSession === sess) {
+                        notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_LOHS_FAILED))
+                    }
+                    endIncomingSession(error = e.message ?: AppI18n.current()[Str.BLE_HOTSPOT_FAILED], expected = sess)
                     return
                 }
-                sess.hostedHotspot = true
+                val stillActive = synchronized(lock) {
+                    if (incomingSession !== sess) {
+                        false
+                    } else {
+                        sess.hostedHotspot = true
+                        if (sess.hello.tok.isNotBlank()) {
+                            HttpServerHolder.hotspotGate.clearPreApprovedBeginTokenIfMatches(sess.hello.tok)
+                        }
+                        true
+                    }
+                }
+                if (!stillActive) {
+                    hotspotManager.stop()
+                    return
+                }
                 val msg = HotspotLinkMessage.Hotspot(
                     ssid = info.ssid,
                     pass = info.pass,
@@ -1085,7 +1137,7 @@ class BlePeerCoordinator(
             LinkMode.LOHS_S -> {
                 // Only an iOS receiver is asked to join a sender's hotspot.
                 notifyMessage(device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_BUSY))
-                endIncomingSession(error = AppI18n.current()[Str.BLE_UNSUPPORTED_LINK])
+                endIncomingSession(error = AppI18n.current()[Str.BLE_UNSUPPORTED_LINK], expected = sess)
             }
         }
     }
@@ -1105,18 +1157,39 @@ class BlePeerCoordinator(
         if (ev is HttpEvent.PeerSessionEnd && ev.sessionId.startsWith(L2CAP_SESSION_PREFIX)) return
         when (ev) {
             is HttpEvent.PeerSessionStart -> {
+                // Ignore concurrent plain-LAN transfers unrelated to this BLE-negotiated session.
+                if (!ev.tokenGated && sess.hello.tok.isNotBlank()) return
+                if (sess.httpSessionId != null && sess.httpSessionId != ev.sessionId) return
+                sess.httpSessionId = ev.sessionId
                 receivingSession = sess
                 updateReceiverUi(sess, AppI18n.current().format(Str.BLE_RECEIVING_FROM_ELLIPSIS, ev.deviceName), hideQr = true)
             }
-            is HttpEvent.PeerSessionEnd -> scope.launch {
-                finishIncoming(sess, ok = ev.ok, message = if (ev.ok) AppI18n.current().format(Str.BLE_RECEIVED_FMT, AppI18n.current().filesCount(ev.files)) else AppI18n.current()[Str.BLE_TRANSFER_ENDED])
+            is HttpEvent.PeerSessionEnd -> {
+                // Only finish this BLE session when the ended HTTP session belongs to it.
+                if (sess.httpSessionId != ev.sessionId) return
+                scope.launch {
+                    finishIncoming(sess, ok = ev.ok, message = if (ev.ok) AppI18n.current().format(Str.BLE_RECEIVED_FMT, AppI18n.current().filesCount(ev.files)) else AppI18n.current()[Str.BLE_TRANSFER_ENDED])
+                }
             }
             else -> Unit
         }
     }
 
     private suspend fun finishIncoming(sess: IncomingSession, ok: Boolean, message: String) {
-        if (incomingSession !== sess) return
+        val claimed = synchronized(lock) {
+            if (incomingSession !== sess) {
+                false
+            } else {
+                incomingSession = null
+                if (receivingSession === sess) receivingSession = null
+                if (sess.hello.tok.isNotBlank()) {
+                    HttpServerHolder.hotspotGate.clearPreApprovedBeginTokenIfMatches(sess.hello.tok)
+                    HttpServerHolder.hotspotGate.clearSessionTokenIfMatches(sess.hello.tok)
+                }
+                true
+            }
+        }
+        if (!claimed) return
         Diag.log(Diag.BLE) { "incoming session finished ok=$ok '$message'" }
         closeL2capServer(sess)
         _linkUi.value = _linkUi.value?.copy(phase = message, finished = true, showQr = false, qrFallback = false)
@@ -1125,10 +1198,9 @@ class BlePeerCoordinator(
         if (sess.httpStartedHere && !sess.hostedHotspot) {
             scope.launch {
                 delay(LocalOnlyHotspotManager.SESSION_GRACE_MS)
-                if (incomingSession == null) runCatching { FtpServerService.stopHttp(appContext) }
+                if (synchronized(lock) { incomingSession == null }) runCatching { FtpServerService.stopHttp(appContext) }
             }
         }
-        incomingSession = null
         refreshAdvertisedFlags()
         // The session kept the GATT server alive past MainActivity.onStop(): release it now that it's over.
         val (presence, scan) = refs()
@@ -1137,16 +1209,32 @@ class BlePeerCoordinator(
         if (_linkUi.value?.finished == true && _linkUi.value?.role == BleLinkRole.RECEIVER) _linkUi.value = null
     }
 
-    private fun endIncomingSession(error: String?) {
-        val sess = incomingSession ?: return
+    private fun endIncomingSession(error: String?, expected: IncomingSession? = null) {
+        val sess = synchronized(lock) {
+            val cur = incomingSession
+            if (expected != null && cur !== expected) {
+                if (expected.hello.tok.isNotBlank()) {
+                    HttpServerHolder.hotspotGate.clearPreApprovedBeginTokenIfMatches(expected.hello.tok)
+                }
+                return
+            }
+            if (cur == null) return
+            incomingSession = null
+            if (receivingSession === cur) receivingSession = null
+            if (cur.hello.tok.isNotBlank()) {
+                HttpServerHolder.hotspotGate.clearPreApprovedBeginTokenIfMatches(cur.hello.tok)
+                if (!cur.hostedHotspot) {
+                    HttpServerHolder.hotspotGate.clearSessionTokenIfMatches(cur.hello.tok)
+                }
+            }
+            cur
+        }
         Diag.log(Diag.BLE) { "incoming session end error=${error ?: "-"} accepted=${sess.accepted} hosted=${sess.hostedHotspot}" }
-        incomingSession = null
         _pendingIncoming.value = null
         sess.decision.complete(false)
         closeL2capServer(sess)
         sess.l2capSocket?.let { sock -> runCatching { sock.close() } }
         if (sess.hostedHotspot) hotspotManager.stop()
-        HttpServerHolder.hotspotGate.clearSessionToken()
         if (sess.httpStartedHere && !sess.hostedHotspot) runCatching { FtpServerService.stopHttp(appContext) }
         refreshAdvertisedFlags()
         _linkUi.value = if (error != null && sess.accepted) {
@@ -1187,9 +1275,11 @@ class BlePeerCoordinator(
         activeSendAbort.getAndSet(null)?.let { abort -> runCatching { abort() } }
         val sess = incomingSession
         if (sess != null) {
+            // End the session and clear its pre-approved token immediately so a racing `/api/peer/begin`
+            // cannot auto-accept while `ERR_CANCELLED` notifies over BLE.
+            endIncomingSession(error = null, expected = sess)
             scope.launch {
                 runCatching { notifyMessage(sess.device, HotspotLinkMessage.Error(HotspotLinkMessage.ERR_CANCELLED)) }
-                endIncomingSession(error = null)
             }
         }
         _linkUi.value = null
@@ -1255,6 +1345,10 @@ class BlePeerCoordinator(
         val listener = object : L2capReceiveListener {
             override fun onBegin(senderId: String, senderName: String, files: Int, bytes: Long) {
                 began = true
+                // MFL2 token validated over Bluetooth L2CAP: release the HTTP pre-approval token now.
+                if (sess.hello.tok.isNotBlank()) {
+                    HttpServerHolder.hotspotGate.clearPreApprovedBeginTokenIfMatches(sess.hello.tok)
+                }
                 HttpServerHolder.onEvent(HttpEvent.PeerSessionStart(sessionId, BLUETOOTH_CLIENT, senderName, files, bytes))
             }
 
@@ -1335,7 +1429,7 @@ class BlePeerCoordinator(
             val count = AppI18n.current().filesCount(res.files)
             finishIncoming(sess, ok = true, message = AppI18n.current().format(Str.BLE_RECEIVED_WITH_SIZE_FMT, count, PathUtils.formatBytes(res.bytes)))
         } else {
-            endIncomingSession(error = res.error ?: AppI18n.current()[Str.BLE_TRANSFER_FAILED])
+            endIncomingSession(error = res.error ?: AppI18n.current()[Str.BLE_TRANSFER_FAILED], expected = sess)
         }
     }
 

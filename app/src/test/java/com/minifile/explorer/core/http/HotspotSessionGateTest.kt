@@ -155,4 +155,70 @@ class HotspotSessionGateTest {
         assertEquals(24, gate.hotspotPrefixLength)
         assertFalse(gate.isHosting)
     }
+
+    @Test
+    fun clearSessionTokenIfMatches_onlyClearsMatchingToken_andBlankArmIsIgnored() {
+        val other = "ffffffffffffffffffffffffffffffff"
+        gate.armSessionToken("   ")
+        assertFalse(gate.isSessionArmed)
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(null))
+
+        gate.armSessionToken(" $tok ")
+        assertTrue(gate.isSessionArmed)
+        assertEquals(HotspotSessionGate.BeginGate.MATCHED, gate.checkBeginToken(tok))
+        assertEquals(HotspotSessionGate.BeginGate.MATCHED, gate.checkBeginToken(" $tok "))
+        assertEquals(HotspotSessionGate.BeginGate.REJECTED, gate.checkBeginToken(other))
+
+        assertFalse(gate.clearSessionTokenIfMatches(""))
+        assertFalse(gate.clearSessionTokenIfMatches(other))
+        assertTrue(gate.isSessionArmed)
+
+        assertTrue(gate.clearSessionTokenIfMatches(" $tok "))
+        assertFalse(gate.isSessionArmed)
+        assertFalse(gate.clearSessionTokenIfMatches(tok))
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(null))
+    }
+
+    @Test
+    fun preApprovedBeginToken_isSingleUse_doesNotLockPlainLan_andRespectsTtl() {
+        val other = "ffffffffffffffffffffffffffffffff"
+        gate.armPreApprovedBeginToken("   ")
+        assertFalse(gate.isPreApprovedArmed)
+
+        gate.armPreApprovedBeginToken(" $tok ")
+        assertTrue(gate.isPreApprovedArmed)
+        assertFalse(gate.isSessionArmed)
+
+        // Plain LAN (missing or non-matching token) is NEVER 403-locked and does not consume the token.
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(null))
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(other))
+        assertTrue(gate.isPreApprovedArmed)
+
+        // First matching token is consumed atomically; replay returns OPEN (must prompt again).
+        assertEquals(HotspotSessionGate.BeginGate.MATCHED, gate.checkBeginToken(" $tok "))
+        assertFalse(gate.isPreApprovedArmed)
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(tok))
+
+        // TTL expiry clears automatically.
+        gate.armPreApprovedBeginToken(tok)
+        nowMs += HotspotSessionGate.TOKEN_TTL_MS
+        assertEquals(HotspotSessionGate.BeginGate.OPEN, gate.checkBeginToken(tok))
+        assertFalse(gate.isPreApprovedArmed)
+
+        // Matched clear only removes matching token; unrelated hotspot reset leaves BLE pre-approval intact.
+        gate.armPreApprovedBeginToken(tok)
+        gate.reset()
+        assertTrue(gate.isPreApprovedArmed)
+        assertFalse(gate.clearPreApprovedBeginTokenIfMatches(other))
+        assertTrue(gate.isPreApprovedArmed)
+        assertTrue(gate.clearPreApprovedBeginTokenIfMatches(tok))
+        assertFalse(gate.isPreApprovedArmed)
+
+        // Hotspot sessionToken takes precedence over preApprovedBeginToken and clears matching pre-approval on match.
+        gate.armPreApprovedBeginToken(tok)
+        gate.armSessionToken(tok)
+        assertEquals(HotspotSessionGate.BeginGate.REJECTED, gate.checkBeginToken(null))
+        assertEquals(HotspotSessionGate.BeginGate.MATCHED, gate.checkBeginToken(tok))
+        assertFalse(gate.isPreApprovedArmed)
+    }
 }

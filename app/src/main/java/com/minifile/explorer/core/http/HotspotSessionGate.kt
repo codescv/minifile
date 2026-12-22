@@ -14,8 +14,12 @@ import java.net.InetAddress
  *   Drives `/api/peer/info` `"hotspot"` and the `announce` interface check.
  * - [confineToHotspot] (`httpStartedForHotspot`): the HTTP share was auto-started for a hotspot session, so every
  *   request whose `socket.localAddress != hotspotBindIp` is rejected (the share is never silently exposed on `wlan0`).
- * - Session token (BLE `lohs-r` / Files-only QR): while armed and not expired, `begin` requires `tok`.
- *   Universal `WIFI:` QR (Scheme B) never arms it.
+ * - Session token (hotspot `lohs-r` / Files-only QR): while armed and not expired, `begin` requires `tok`
+ *   and skips the receiver approval prompt when it matches (`403 {"code":"token"}` otherwise). Universal
+ *   `WIFI:` QR (Scheme B) never arms it.
+ * - Pre-approved begin token (accepted BLE `hello` over shared LAN): single-use and non-locking. When `tok`
+ *   matches in constant time, it is consumed atomically and skips the second receiver approval prompt;
+ *   other plain-LAN peers are never 403-locked and continue through normal Discoverable + Require Approval.
  * - Announce token (BLE `lohs-s`): single-use; while armed a matching `tok` is always required.
  * - [openAnnounce] (Hotspot Direct only): with no announce token armed, an iPhone that joined via the universal
  *   `WIFI:` QR may announce without `tok`, but only on the hotspot interface, from inside the hotspot subnet, and
@@ -43,6 +47,8 @@ class HotspotSessionGate(
 
     private var sessionToken: String? = null
     private var sessionExpiresAt: Long = 0L
+    private var preApprovedBeginToken: String? = null
+    private var preApprovedBeginExpiresAt: Long = 0L
     private var announceToken: String? = null
     private var announceExpiresAt: Long = 0L
 
@@ -58,9 +64,13 @@ class HotspotSessionGate(
     val isHosting: Boolean
         get() = hotspotBindIp != null
 
-    /** `true` while a non-expired session token gates `/api/peer/begin`. */
+    /** `true` while a non-expired hotspot session token gates `/api/peer/begin`. */
     val isSessionArmed: Boolean
         get() = synchronized(lock) { activeSessionTokenLocked() != null }
+
+    /** `true` while a single-use BLE pre-approved `/api/peer/begin` token is armed. */
+    val isPreApprovedArmed: Boolean
+        get() = synchronized(lock) { activePreApprovedBeginTokenLocked() != null }
 
     val isAnnounceArmed: Boolean
         get() = synchronized(lock) { activeAnnounceTokenLocked() != null }
@@ -91,8 +101,10 @@ class HotspotSessionGate(
     }
 
     fun armSessionToken(token: String, ttlMs: Long = TOKEN_TTL_MS) = synchronized(lock) {
-        Diag.log(Diag.PEER) { "gate arm session tok=$token ttlMs=$ttlMs" }
-        sessionToken = token
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return
+        Diag.log(Diag.PEER) { "gate arm session tok=$trimmed ttlMs=$ttlMs" }
+        sessionToken = trimmed
         sessionExpiresAt = nowMs() + ttlMs
     }
 
@@ -108,13 +120,46 @@ class HotspotSessionGate(
         sessionExpiresAt = 0L
     }
 
+    /**
+     * Clears the armed session token only when it matches [expectedToken] in constant time, so cleanup of an
+     * earlier session (e.g. a finished/aborted BLE offer or L2CAP takeover) cannot wipe a newer armed token.
+     */
+    fun clearSessionTokenIfMatches(expectedToken: String): Boolean = synchronized(lock) {
+        val trimmed = expectedToken.trim()
+        if (trimmed.isEmpty()) return false
+        val cur = sessionToken ?: return false
+        if (!HotspotLinkCodec.constantTimeEquals(cur, trimmed)) return false
+        Diag.log(Diag.PEER) { "gate clear session tok=$trimmed" }
+        sessionToken = null
+        sessionExpiresAt = 0L
+        true
+    }
+
+    /**
+     * Arms a single-use, non-locking `/api/peer/begin` token after a BLE `hello` was accepted. Unlike
+     * [armSessionToken], this never 403-locks concurrent plain-LAN transfers and is consumed atomically on
+     * the first matching `begin` so a cleartext token seen on shared Wi-Fi cannot be replayed.
+     */
+    fun armPreApprovedBeginToken(token: String, ttlMs: Long = TOKEN_TTL_MS) = synchronized(lock) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return
+        Diag.log(Diag.PEER) { "gate arm preApproved tok=$trimmed ttlMs=$ttlMs" }
+        preApprovedBeginToken = trimmed
+        preApprovedBeginExpiresAt = nowMs() + ttlMs
+    }
+
+    /** Clears the armed BLE pre-approved token only when it matches [expectedToken] in constant time. */
+    fun clearPreApprovedBeginTokenIfMatches(expectedToken: String): Boolean = synchronized(lock) {
+        clearPreApprovedBeginTokenIfMatchesLocked(expectedToken)
+    }
+
     fun clearAnnounceToken() = synchronized(lock) {
         announceToken = null
         announceExpiresAt = 0L
         clearReannounceLocked()
     }
 
-    /** Clears every token and the hotspot binding (host stop / cancel / BLE `error`). */
+    /** Clears hotspot tokens and binding (host stop / cancel / BLE `error`); preserves unrelated BLE pre-approval. */
     fun reset() {
         Diag.log(Diag.PEER) { "gate reset (bind=${hotspotBindIp?.hostAddress})" }
         synchronized(lock) {
@@ -133,12 +178,32 @@ class HotspotSessionGate(
     }
 
     /**
-     * `begin` gate. Returns `true` when no session token is armed (plain LAN behaviour unchanged)
-     * or when [tok] matches in constant time.
+     * `begin` gate:
+     * - While a hotspot `sessionToken` (`lohs-r` / Files-only QR) is armed and unexpired, [tok] must match
+     *   in constant time ([BeginGate.MATCHED]) or else [BeginGate.REJECTED] (`403 {"code":"token"}`).
+     * - Otherwise, if a single-use BLE [preApprovedBeginToken] is armed and [tok] matches in constant time,
+     *   it is consumed atomically and [BeginGate.MATCHED] is returned so the already-accepted BLE offer skips
+     *   a second approval prompt without 403-locking plain-LAN transfers or permitting replay.
+     * - Otherwise [BeginGate.OPEN] (normal LAN Discoverable + Require Approval flow).
      */
     fun checkBeginToken(tok: String?): BeginGate = synchronized(lock) {
-        val expected = activeSessionTokenLocked() ?: return BeginGate.OPEN
-        if (tok != null && HotspotLinkCodec.constantTimeEquals(expected, tok)) BeginGate.MATCHED else BeginGate.REJECTED
+        val trimmed = tok?.trim()
+        val expected = activeSessionTokenLocked()
+        if (expected != null) {
+            if (!trimmed.isNullOrEmpty() && HotspotLinkCodec.constantTimeEquals(expected, trimmed)) {
+                clearPreApprovedBeginTokenIfMatchesLocked(expected)
+                return BeginGate.MATCHED
+            }
+            return BeginGate.REJECTED
+        }
+        val preApproved = activePreApprovedBeginTokenLocked()
+        if (preApproved != null && !trimmed.isNullOrEmpty() && HotspotLinkCodec.constantTimeEquals(preApproved, trimmed)) {
+            Diag.log(Diag.PEER) { "gate consume preApproved tok=$preApproved" }
+            preApprovedBeginToken = null
+            preApprovedBeginExpiresAt = 0L
+            return BeginGate.MATCHED
+        }
+        BeginGate.OPEN
     }
 
     /**
@@ -224,6 +289,27 @@ class HotspotSessionGate(
             return null
         }
         return t
+    }
+
+    private fun activePreApprovedBeginTokenLocked(): String? {
+        val t = preApprovedBeginToken ?: return null
+        if (nowMs() >= preApprovedBeginExpiresAt) {
+            preApprovedBeginToken = null
+            preApprovedBeginExpiresAt = 0L
+            return null
+        }
+        return t
+    }
+
+    private fun clearPreApprovedBeginTokenIfMatchesLocked(expectedToken: String): Boolean {
+        val trimmed = expectedToken.trim()
+        if (trimmed.isEmpty()) return false
+        val cur = preApprovedBeginToken ?: return false
+        if (!HotspotLinkCodec.constantTimeEquals(cur, trimmed)) return false
+        Diag.log(Diag.PEER) { "gate clear preApproved tok=$trimmed" }
+        preApprovedBeginToken = null
+        preApprovedBeginExpiresAt = 0L
+        return true
     }
 
     private fun activeAnnounceTokenLocked(): String? {

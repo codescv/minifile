@@ -175,7 +175,7 @@ class DiagnosticsController(
             extra = listOf(
                 "zone" to ZoneId.systemDefault().id,
                 "gate" to "bind=${gate.hotspotBindIp?.hostAddress ?: "-"} announce=${gate.announceMode} " +
-                    "sessionArmed=${gate.isSessionArmed} confine=${gate.confineToHotspot}",
+                    "sessionArmed=${gate.isSessionArmed} preApproved=${gate.isPreApprovedArmed} confine=${gate.confineToHotspot}",
                 "requireApproval" to s.peerConfirmReceive.toString(),
             ),
         )
