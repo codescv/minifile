@@ -17,6 +17,7 @@ import com.minifile.explorer.core.vfs.NameValidation
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1108,7 +1109,14 @@ class HttpFileServerEngine(
 
             val t0 = System.currentTimeMillis()
             var written = 0L
-            fs.openOutput(targetPath, append = false).use { fileOut ->
+            var truncated = false
+            fs.openOutput(targetPath, append = false).useAbortable(
+                shouldAbort = {
+                    val expected = bodyInfo.boundedLength
+                    truncated = expected != null && written < expected
+                    truncated
+                },
+            ) { fileOut ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = bodyInfo.stream.read(buf)
@@ -1119,6 +1127,12 @@ class HttpFileServerEngine(
                     }
                 }
                 fileOut.flush()
+            }
+            if (truncated) {
+                if (existing == null && targetPath !is VfsPath.ICloud) {
+                    runCatching { fs.delete(targetPath) }
+                }
+                throw HttpStatusException(400, "Bad Request", "Incomplete upload body")
             }
             val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             val virtualFilePath = if (resolvedDir.virtualPath == "/") {
@@ -1238,7 +1252,7 @@ class HttpFileServerEngine(
             val disp = partHeaders["content-disposition"].orEmpty()
             val partFileName = extractDispositionFileName(disp) ?: fallbackName
 
-            val isFinalBoundary: Boolean
+            var isFinalBoundary = false
             if (!partFileName.isNullOrBlank()) {
                 val leafName = validateLeafName(partFileName)
                 val candidateChild = fs.child(resolvedDir.vfsPath, leafName)
@@ -1255,8 +1269,8 @@ class HttpFileServerEngine(
                     ?: fs.createFile(resolvedDir.vfsPath, leafName, PathUtils.guessMimeType(leafName))
 
                 val t0 = System.currentTimeMillis()
-                val partBytes: Long
-                fs.openOutput(targetPath, append = false).use { fileOut ->
+                var partBytes = 0L
+                fs.openOutput(targetPath, append = false).useAbortable { fileOut ->
                     val res = reader.streamUntilBoundary(nextDelimiter, fileOut)
                     partBytes = res.first
                     isFinalBoundary = res.second
@@ -1757,7 +1771,9 @@ class HttpFileServerEngine(
                 ),
             )
 
-            fs.openOutput(createdTemp, append = false).use { fileOut ->
+            fs.openOutput(createdTemp, append = false).useAbortable(
+                shouldAbort = { written < contentLength || !running.get() || session.cancelled },
+            ) { fileOut ->
                 val buf = ByteArray(64 * 1024)
                 while (written < contentLength) {
                     if (!running.get()) {

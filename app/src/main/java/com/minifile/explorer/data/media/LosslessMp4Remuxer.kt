@@ -23,6 +23,7 @@ import com.minifile.explorer.core.model.MediaScanNotifier
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import com.minifile.explorer.data.SafFileSystem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -559,16 +560,20 @@ class LosslessMp4Remuxer(
         var committed = false
         try {
             tempOutput.inputStream().use { ins ->
-                fs.openOutput(targetPath, append = false).use { out ->
+                fs.openOutput(targetPath, append = false).useAbortable { out ->
                     ins.copyTo(out, 64 * 1024)
                     out.flush()
                 }
+                committed = true
             }
-            committed = true
             return targetPath
         } finally {
             if (!committed) {
-                runCatching { fs.delete(targetPath) }
+                if (targetPath is VfsPath.ICloud) {
+                    runCatching { fs.discardPendingCreate(targetPath) }
+                } else {
+                    runCatching { fs.delete(targetPath) }
+                }
             }
         }
     }

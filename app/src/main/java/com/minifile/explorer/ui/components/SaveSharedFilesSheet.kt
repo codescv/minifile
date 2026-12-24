@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
@@ -82,6 +83,9 @@ import androidx.compose.ui.unit.dp
 import com.minifile.explorer.core.gdrive.GDriveAuthException
 import com.minifile.explorer.core.i18n.AppStrings
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICloudAuthErrorKind
+import com.minifile.explorer.core.icloud.ICloudAuthException
+import com.minifile.explorer.core.icloud.ICloudServerBookmark
 import com.minifile.explorer.core.model.Favorite
 import com.minifile.explorer.core.model.FtpServerBookmark
 import com.minifile.explorer.core.model.GDriveServerBookmark
@@ -112,6 +116,7 @@ fun SaveSharedFilesSheet(
     volumes: List<Volume>,
     ftpServers: List<FtpServerBookmark>,
     gdriveServers: List<GDriveServerBookmark>,
+    icloudServers: List<ICloudServerBookmark> = emptyList(),
     favorites: List<Favorite>,
     fs: FileSystem,
     hasAllFilesAccess: Boolean,
@@ -120,6 +125,7 @@ fun SaveSharedFilesSheet(
     onConflictPolicyChange: (PeerConflictPolicy) -> Unit,
     onGrantAllFilesAccess: () -> Unit,
     onReauthGDrive: (String) -> Unit,
+    onReauthICloud: (String) -> Unit = {},
     onSave: () -> Unit,
     onCancelOrDismiss: () -> Unit,
 ) {
@@ -140,6 +146,7 @@ fun SaveSharedFilesSheet(
     var browseLoading by remember { mutableStateOf(false) }
     var browseError by remember { mutableStateOf<String?>(null) }
     var browseReauthServerId by remember { mutableStateOf<String?>(null) }
+    var browseReauthICloudServerId by remember { mutableStateOf<String?>(null) }
     var browseReloadNonce by remember { mutableIntStateOf(0) }
     var showNewSubfolderDialog by remember { mutableStateOf(false) }
 
@@ -150,15 +157,17 @@ fun SaveSharedFilesSheet(
             browseLoading = false
             browseError = null
             browseReauthServerId = null
+            browseReauthICloudServerId = null
             return@LaunchedEffect
         }
         browseLoading = true
         browseError = null
         browseReauthServerId = null
+        browseReauthICloudServerId = null
         try {
             val folders = withContext(Dispatchers.IO) {
                 fs.list(dir, includeHidden = false)
-                    .filter { it.isDirectory }
+                    .filter { it.isDirectory && it.canWrite }
                     .sortedWith { a, b -> PathUtils.naturalCompare(a.name, b.name) }
             }
             browseSubfolders = folders
@@ -168,6 +177,13 @@ fun SaveSharedFilesSheet(
             browseLoading = false
             browseError = e.message ?: s[Str.UNABLE_OPEN_FOLDER]
             browseReauthServerId = if (dir is VfsPath.GDrive && e is GDriveAuthException && e.needsInteraction) {
+                dir.serverId
+            } else {
+                null
+            }
+            browseReauthICloudServerId = if (dir is VfsPath.ICloud && e is ICloudAuthException &&
+                e.kind == ICloudAuthErrorKind.REAUTH_REQUIRED
+            ) {
                 dir.serverId
             } else {
                 null
@@ -236,10 +252,12 @@ fun SaveSharedFilesSheet(
                     loading = browseLoading,
                     error = browseError,
                     reauthServerId = browseReauthServerId,
+                    reauthICloudServerId = browseReauthICloudServerId,
                     hasAllFilesAccess = hasAllFilesAccess,
                     volumes = volumes,
                     ftpServers = ftpServers,
                     gdriveServers = gdriveServers,
+                    icloudServers = icloudServers,
                     favorites = favorites,
                     onEnterRoot = { rootPath, label ->
                         browseRootBase = rootPath
@@ -273,7 +291,7 @@ fun SaveSharedFilesSheet(
                         }
                     },
                     onSelectCurrent = { dir ->
-                        val friendlyLabel = formatFolderLabel(dir, browseRootLabel, ftpServers, gdriveServers, s)
+                        val friendlyLabel = formatFolderLabel(dir, browseRootLabel, ftpServers, gdriveServers, icloudServers, s)
                         onSelectDestination(dir, friendlyLabel)
                         browsingFolders = false
                     },
@@ -281,6 +299,7 @@ fun SaveSharedFilesSheet(
                     onRetry = { browseReloadNonce++ },
                     onGrantAllFilesAccess = onGrantAllFilesAccess,
                     onReauthGDrive = onReauthGDrive,
+                    onReauthICloud = onReauthICloud,
                 )
             } else {
                 Column(
@@ -312,6 +331,7 @@ fun SaveSharedFilesSheet(
                         label = state.selectedDestinationLabel,
                         ftpServers = ftpServers,
                         gdriveServers = gdriveServers,
+                        icloudServers = icloudServers,
                         enabled = !state.isSaving,
                         onBrowse = {
                             browseDir = null
@@ -435,9 +455,15 @@ fun SaveSharedFilesSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 val reauthId = state.reauthGDriveServerId
+                                val reauthIcId = state.reauthICloudServerId
                                 if (reauthId != null) {
                                     Spacer(Modifier.height(8.dp))
                                     Button(onClick = { onReauthGDrive(reauthId) }) {
+                                        Text(s[Str.SIGN_IN])
+                                    }
+                                } else if (reauthIcId != null) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Button(onClick = { onReauthICloud(reauthIcId) }) {
                                         Text(s[Str.SIGN_IN])
                                     }
                                 }
@@ -744,6 +770,7 @@ private fun SelectedDestinationCard(
     label: String,
     ftpServers: List<FtpServerBookmark>,
     gdriveServers: List<GDriveServerBookmark>,
+    icloudServers: List<ICloudServerBookmark>,
     enabled: Boolean,
     onBrowse: () -> Unit,
 ) {
@@ -775,7 +802,7 @@ private fun SelectedDestinationCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = formatDestinationSubtitle(path, ftpServers, gdriveServers),
+                    text = formatDestinationSubtitle(path, ftpServers, gdriveServers, icloudServers),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -802,10 +829,12 @@ private fun FolderBrowserSection(
     loading: Boolean,
     error: String?,
     reauthServerId: String?,
+    reauthICloudServerId: String?,
     hasAllFilesAccess: Boolean,
     volumes: List<Volume>,
     ftpServers: List<FtpServerBookmark>,
     gdriveServers: List<GDriveServerBookmark>,
+    icloudServers: List<ICloudServerBookmark>,
     favorites: List<Favorite>,
     onEnterRoot: (VfsPath, String) -> Unit,
     onEnterSubfolder: (VfsPath) -> Unit,
@@ -815,6 +844,7 @@ private fun FolderBrowserSection(
     onRetry: () -> Unit,
     onGrantAllFilesAccess: () -> Unit,
     onReauthGDrive: (String) -> Unit,
+    onReauthICloud: (String) -> Unit,
 ) {
     val s = LocalAppStrings.current
     Row(
@@ -828,7 +858,7 @@ private fun FolderBrowserSection(
             val title = if (browseDir == null) {
                 s[Str.LOCATIONS]
             } else {
-                formatFolderLabel(browseDir, browseRootLabel, ftpServers, gdriveServers, s)
+                formatFolderLabel(browseDir, browseRootLabel, ftpServers, gdriveServers, icloudServers, s)
             }
             Text(
                 text = title,
@@ -839,7 +869,7 @@ private fun FolderBrowserSection(
             )
             if (browseDir != null) {
                 Text(
-                    text = formatDestinationSubtitle(browseDir, ftpServers, gdriveServers),
+                    text = formatDestinationSubtitle(browseDir, ftpServers, gdriveServers, icloudServers),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -903,9 +933,27 @@ private fun FolderBrowserSection(
                 }
             }
 
-            if (gdriveServers.isNotEmpty() || ftpServers.isNotEmpty()) {
+            if (icloudServers.isNotEmpty() || gdriveServers.isNotEmpty() || ftpServers.isNotEmpty()) {
                 item(key = "sec_servers") {
                     PickerSectionHeader(s[Str.SERVERS])
+                }
+                items(icloudServers, key = { "ic_${it.id}" }) { server ->
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Cloud,
+                                contentDescription = "iCloud",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        headlineContent = { Text(server.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(server.displayUrl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onEnterRoot(server.driveRootPath, server.name) },
+                    )
                 }
                 items(gdriveServers, key = { "gd_${it.id}" }) { server ->
                     ListItem(
@@ -961,7 +1009,7 @@ private fun FolderBrowserSection(
                         headlineContent = { Text(fav.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {
                             Text(
-                                formatDestinationSubtitle(fav.path, ftpServers, gdriveServers),
+                                formatDestinationSubtitle(fav.path, ftpServers, gdriveServers, icloudServers),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1007,6 +1055,10 @@ private fun FolderBrowserSection(
                             }
                         } else if (reauthServerId != null) {
                             Button(onClick = { onReauthGDrive(reauthServerId) }) {
+                                Text(s[Str.SIGN_IN])
+                            }
+                        } else if (reauthICloudServerId != null) {
+                            Button(onClick = { onReauthICloud(reauthICloudServerId) }) {
                                 Text(s[Str.SIGN_IN])
                             }
                         }
@@ -1157,6 +1209,7 @@ private fun iconForQuickDestination(kind: ShareDestinationKind): ImageVector = w
     ShareDestinationKind.VOLUME -> Icons.Filled.Usb
     ShareDestinationKind.FTP -> Icons.Filled.Dns
     ShareDestinationKind.GDRIVE -> Icons.Filled.AddToDrive
+    ShareDestinationKind.ICLOUD -> Icons.Filled.Cloud
     ShareDestinationKind.FAVORITE -> Icons.Filled.Star
 }
 
@@ -1165,6 +1218,7 @@ private fun iconForVfsPath(path: VfsPath): ImageVector = when (path) {
     is VfsPath.Saf -> Icons.Filled.Usb
     is VfsPath.Ftp -> Icons.Filled.Dns
     is VfsPath.GDrive -> Icons.Filled.AddToDrive
+    is VfsPath.ICloud -> Icons.Filled.Cloud
 }
 
 private fun iconForSharedFile(item: IncomingSharedFile): ImageVector {
@@ -1189,6 +1243,7 @@ private fun formatFolderLabel(
     rootLabel: String?,
     ftpServers: List<FtpServerBookmark>,
     gdriveServers: List<GDriveServerBookmark>,
+    icloudServers: List<ICloudServerBookmark>,
     s: AppStrings,
 ): String = when (path) {
     is VfsPath.Ftp -> {
@@ -1201,6 +1256,11 @@ private fun formatFolderLabel(
         if (path.normalizedRemotePath == "/") name else "$name / ${path.displayName}"
     }
 
+    is VfsPath.ICloud -> {
+        val name = icloudServers.firstOrNull { it.id == path.serverId }?.name ?: rootLabel ?: "iCloud"
+        if (path.normalizedRemotePath == "/") name else "$name / ${path.displayName}"
+    }
+
     is VfsPath.Local, is VfsPath.Saf -> path.displayName.ifEmpty { rootLabel ?: s[Str.FOLDER] }
 }
 
@@ -1208,6 +1268,7 @@ private fun formatDestinationSubtitle(
     path: VfsPath,
     ftpServers: List<FtpServerBookmark>,
     gdriveServers: List<GDriveServerBookmark>,
+    icloudServers: List<ICloudServerBookmark>,
 ): String = when (path) {
     is VfsPath.Local -> path.normalized
     is VfsPath.Saf -> path.documentId
@@ -1220,5 +1281,11 @@ private fun formatDestinationSubtitle(
         val srv = gdriveServers.firstOrNull { it.id == path.serverId }
         val who = srv?.email?.ifBlank { srv.accountName }?.ifBlank { srv.name }
         if (who != null) "Google Drive ($who) · ${path.normalizedRemotePath}" else path.serialize()
+    }
+
+    is VfsPath.ICloud -> {
+        val srv = icloudServers.firstOrNull { it.id == path.serverId }
+        val who = srv?.appleId?.ifBlank { srv.name }
+        if (who != null) "iCloud ($who) · ${path.normalizedRemotePath}" else path.serialize()
     }
 }

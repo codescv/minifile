@@ -23,11 +23,20 @@ import com.minifile.explorer.core.gdrive.GDriveAuthException
 import com.minifile.explorer.core.gdrive.revokeOAuthTokenBestEffort
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICloudAuthErrorKind
+import com.minifile.explorer.core.icloud.ICloudAuthException
+import com.minifile.explorer.core.icloud.ICloudErrorMapper
+import com.minifile.explorer.core.icloud.ICloudFileSystem
+import com.minifile.explorer.core.icloud.ICloudPcsService
+import com.minifile.explorer.core.icloud.ICloudRegion
+import com.minifile.explorer.core.icloud.ICloudServerBookmark
+import com.minifile.explorer.core.icloud.TrustedPhoneNumber
 import com.minifile.explorer.core.model.AppSettings
 import com.minifile.explorer.core.model.Favorite
 import com.minifile.explorer.core.model.FtpServerBookmark
 import com.minifile.explorer.core.model.GDriveAuthMode
 import com.minifile.explorer.core.model.GDriveServerBookmark
+import com.minifile.explorer.core.model.InMemoryKeyValueStore
 import com.minifile.explorer.core.model.MediaScanNotifier
 import com.minifile.explorer.core.model.OperationKind
 import com.minifile.explorer.core.model.SortSpec
@@ -66,12 +75,16 @@ import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
 import com.minifile.explorer.core.vfs.Volume
 import com.minifile.explorer.core.vfs.VolumeKind
+import com.minifile.explorer.core.vfs.useAbortable
+import com.minifile.explorer.data.DefaultICloudServersRepository
 import com.minifile.explorer.data.FavoritesRepository
 import com.minifile.explorer.data.FtpServersRepository
 import com.minifile.explorer.data.GDriveServersRepository
+import com.minifile.explorer.data.ICloudServersRepository
 import com.minifile.explorer.data.SettingsRepository
 import com.minifile.explorer.data.gdrive.AndroidAccountTokenProvider
 import com.minifile.explorer.data.gdrive.GDriveSignInState
+import com.minifile.explorer.data.icloud.ICloudSignInState
 import com.minifile.explorer.data.share.IncomingSharePayload
 import com.minifile.explorer.data.share.RawShareIntent
 import com.minifile.explorer.data.share.ShareIntentExtractor
@@ -149,6 +162,7 @@ data class BrowserUiState(
     val visibleEntries: List<VfsNode> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val softNoticeMessage: String? = null,
     val permissionRequired: Boolean = false,
     val searchActive: Boolean = false,
     val searchQuery: String = "",
@@ -178,6 +192,7 @@ internal class MainViewModelDependencies(
     val favoritesRepository: FavoritesRepository,
     val ftpServersRepository: FtpServersRepository,
     val gdriveServersRepository: GDriveServersRepository,
+    val icloudServersRepository: ICloudServersRepository = DefaultICloudServersRepository(InMemoryKeyValueStore()),
     val fileSystem: FileSystem,
     val fileOperations: FileOperations,
     val zipArchiver: ZipArchiver,
@@ -186,13 +201,20 @@ internal class MainViewModelDependencies(
     val volumes: StateFlow<List<Volume>>,
     val refreshVolumesAction: suspend () -> Unit,
     val gdriveSignInState: StateFlow<GDriveSignInState> = MutableStateFlow(GDriveSignInState.Idle),
+    val icloudSignInState: StateFlow<ICloudSignInState> = MutableStateFlow(ICloudSignInState.Idle),
     val peers: StateFlow<List<PeerInfo>> = MutableStateFlow(emptyList()),
     val isScanningPeers: StateFlow<Boolean> = MutableStateFlow(false),
     val invalidateGDriveServer: (String) -> Unit = {},
     val invalidateGDrivePath: (VfsPath.GDrive) -> Unit = {},
+    val invalidateICloudServer: (String) -> Unit = {},
+    val invalidateICloudPath: (VfsPath.ICloud) -> Unit = {},
+    val deleteICloudSecrets: (String) -> Unit = {},
+    val icloudSoftNoticeFor: (VfsPath.ICloud) -> String? = { null },
     val peekGDriveCachedToken: (String) -> String? = { null },
     val cancelGDriveSignIn: () -> Unit = {},
     val resetGDriveSignIn: () -> Unit = {},
+    val cancelICloudSignIn: () -> Unit = {},
+    val resetICloudSignIn: () -> Unit = {},
     val findSafGrantRoot: (String) -> VfsPath.Saf? = { null },
     val hotspotJoinController: HotspotJoinController = HotspotJoinController.NOOP,
     val peerSocketBinder: (Socket, InetAddress) -> Unit = { _, _ -> },
@@ -232,6 +254,7 @@ internal class MainViewModelDependencies(
                 favoritesRepository = container.favoritesRepository,
                 ftpServersRepository = container.ftpServersRepository,
                 gdriveServersRepository = container.gdriveServersRepository,
+                icloudServersRepository = container.icloudServersRepository,
                 fileSystem = container.fileSystem,
                 fileOperations = container.fileOperations,
                 zipArchiver = container.zipArchiver,
@@ -240,13 +263,20 @@ internal class MainViewModelDependencies(
                 volumes = container.volumeProvider.volumes,
                 refreshVolumesAction = { container.volumeProvider.refresh() },
                 gdriveSignInState = container.gdriveSignInController.state,
+                icloudSignInState = container.icloudSignInController.state,
                 peers = container.peerDiscoveryHolder.peers,
                 isScanningPeers = container.peerDiscoveryHolder.isScanning,
                 invalidateGDriveServer = { container.googleDriveFileSystem.invalidateServer(it) },
                 invalidateGDrivePath = { container.googleDriveFileSystem.invalidate(it) },
+                invalidateICloudServer = { container.icloudFileSystem.invalidateServer(it) },
+                invalidateICloudPath = { container.icloudFileSystem.invalidate(it) },
+                deleteICloudSecrets = { container.icloudSecretStore.delete(it) },
+                icloudSoftNoticeFor = { container.icloudFileSystem.softNoticeFor(it) },
                 peekGDriveCachedToken = { container.googleDriveFileSystem.peekCachedToken(it) },
                 cancelGDriveSignIn = { container.gdriveSignInController.cancel() },
                 resetGDriveSignIn = { container.gdriveSignInController.reset() },
+                cancelICloudSignIn = { container.icloudSignInController.cancel() },
+                resetICloudSignIn = { container.icloudSignInController.reset() },
                 findSafGrantRoot = { treeUri ->
                     container.persistedTreeStore.findGrantByTreeUri(treeUri)?.toVfsPath()
                 },
@@ -352,6 +382,8 @@ class MainViewModel internal constructor(
     val ftpServers: StateFlow<List<FtpServerBookmark>> = deps.ftpServersRepository.servers
     val gdriveServers: StateFlow<List<GDriveServerBookmark>> = deps.gdriveServersRepository.servers
     val gdriveSignInState: StateFlow<GDriveSignInState> = deps.gdriveSignInState
+    val icloudServers: StateFlow<List<ICloudServerBookmark>> = deps.icloudServersRepository.servers
+    val icloudSignInState: StateFlow<ICloudSignInState> = deps.icloudSignInState
     val volumes: StateFlow<List<Volume>> = deps.volumes
     val clipboard = ClipboardHolder.state
     /** LAN (UDP/NSD/probe) peers merged with passive BLE peers, deduped by `id6` with LAN winning (spec §3.7). */
@@ -383,6 +415,12 @@ class MainViewModel internal constructor(
 
     private val _reauthGDriveBookmark = MutableStateFlow<GDriveServerBookmark?>(null)
     val reauthGDriveBookmark: StateFlow<GDriveServerBookmark?> = _reauthGDriveBookmark.asStateFlow()
+
+    private val _reauthICloudBookmark = MutableStateFlow<ICloudServerBookmark?>(null)
+    val reauthICloudBookmark: StateFlow<ICloudServerBookmark?> = _reauthICloudBookmark.asStateFlow()
+
+    private val _pcsICloudPrompt = MutableStateFlow<Pair<ICloudServerBookmark, ICloudPcsService>?>(null)
+    val pcsICloudPrompt: StateFlow<Pair<ICloudServerBookmark, ICloudPcsService>?> = _pcsICloudPrompt.asStateFlow()
 
     private val _saveSharedState = MutableStateFlow<SaveSharedUiState?>(null)
     val saveSharedState: StateFlow<SaveSharedUiState?> = _saveSharedState.asStateFlow()
@@ -520,6 +558,10 @@ class MainViewModel internal constructor(
                 }
             } else if (cur is VfsPath.GDrive) {
                 if (deps.gdriveServersRepository.findById(cur.serverId) == null) {
+                    navigateToStorageHome()
+                }
+            } else if (cur is VfsPath.ICloud) {
+                if (deps.icloudServersRepository.findById(cur.serverId) == null) {
                     navigateToStorageHome()
                 }
             } else if (cur != null) {
@@ -1057,9 +1099,117 @@ class MainViewModel internal constructor(
         _reauthGDriveBookmark.value = null
     }
 
+    fun openICloudServer(server: ICloudServerBookmark) {
+        overlayBackStack.clear()
+        _overlay.value = null
+        _activeTab.value = MainTab.BROWSE
+        savedStateHandle[STATE_TAB] = MainTab.BROWSE.name
+        val root = server.rootPath
+        navigateToDirectory(
+            dir = root,
+            rootVolumeName = server.name,
+            rootVolumeBase = root,
+        )
+    }
+
+    fun updateICloudServer(server: ICloudServerBookmark) {
+        vmScope.launch {
+            deps.icloudServersRepository.update(server)
+            deps.invalidateICloudServer(server.id)
+            emitSimpleMessage(AppI18n.current().format(Str.UPDATED_ICLOUD, server.name))
+            val cur = _browser.value.currentDir
+            if (cur is VfsPath.ICloud && cur.serverId == server.id) {
+                navigateToDirectory(
+                    dir = cur,
+                    rootVolumeName = server.name,
+                    rootVolumeBase = server.rootPath,
+                )
+            }
+        }
+    }
+
+    fun removeICloudServer(id: String) {
+        val existing = deps.icloudServersRepository.findById(id)
+        vmScope.launch {
+            // Remove bookmark FIRST so concurrent callers cannot recreate a handle, then invalidate & wipe secrets
+            deps.icloudServersRepository.remove(id)
+            deps.invalidateICloudServer(id)
+            deps.deleteICloudSecrets(id)
+            val cur = _browser.value.currentDir
+            if (cur is VfsPath.ICloud && cur.serverId == id) {
+                navigateToStorageHome()
+            }
+            if (existing != null) {
+                emitSimpleMessage(AppI18n.current().format(Str.REMOVED_ICLOUD, existing.name))
+            }
+        }
+    }
+
+    fun startICloudSignIn(
+        appleId: String,
+        password: CharArray,
+        displayName: String = "",
+        region: ICloudRegion = ICloudRegion.AUTO,
+        existingBookmark: ICloudServerBookmark? = null,
+    ) {
+        container.icloudSignInController.startSignIn(
+            scope = vmScope,
+            appleId = appleId,
+            password = password,
+            displayName = displayName,
+            region = region,
+            existingBookmark = existingBookmark,
+        )
+    }
+
+    fun submitICloud2FACode(code: String) {
+        container.icloudSignInController.submit2FACode(vmScope, code)
+    }
+
+    fun resendICloudPush() {
+        container.icloudSignInController.resendPush(vmScope)
+    }
+
+    fun switchICloudToSms() {
+        container.icloudSignInController.switchToSms(vmScope)
+    }
+
+    fun selectICloudSmsPhone(phone: TrustedPhoneNumber) {
+        container.icloudSignInController.selectSmsPhone(vmScope, phone)
+    }
+
+    fun cancelICloudSignIn() {
+        deps.cancelICloudSignIn()
+    }
+
+    fun resetICloudSignIn() {
+        deps.resetICloudSignIn()
+    }
+
+    fun openReauthICloudDialog(serverId: String) {
+        _reauthICloudBookmark.value = deps.icloudServersRepository.findById(serverId)
+    }
+
+    fun dismissReauthICloudDialog() {
+        deps.cancelICloudSignIn()
+        _reauthICloudBookmark.value = null
+    }
+
+    fun openPcsICloudDialog(serverId: String, service: ICloudPcsService) {
+        val bookmark = deps.icloudServersRepository.findById(serverId) ?: return
+        _pcsICloudPrompt.value = bookmark to service
+        container.icloudSignInController.startRuntimePcsApproval(vmScope, serverId, service)
+    }
+
+    fun dismissPcsICloudDialog() {
+        deps.cancelICloudSignIn()
+        _pcsICloudPrompt.value = null
+    }
+
     override fun onCleared() {
         galleryController.stop()
         deps.cancelGDriveSignIn()
+        deps.cancelICloudSignIn()
         shareResolveJob?.cancel()
         shareSaveCancelled.set(true)
         shareSaveJob?.cancel()
@@ -1228,6 +1378,9 @@ class MainViewModel internal constructor(
         if (!silent && dir is VfsPath.GDrive) {
             deps.invalidateGDrivePath(dir)
         }
+        if (!silent && dir is VfsPath.ICloud) {
+            deps.invalidateICloudPath(dir)
+        }
         loadDirectoryInternal(dir, showSpinner = !silent)
     }
 
@@ -1235,7 +1388,7 @@ class MainViewModel internal constructor(
         directoryLoadJob?.cancel()
         directoryLoadJob = vmScope.launch {
             if (showSpinner) {
-                _browser.value = _browser.value.copy(isLoading = true, errorMessage = null)
+                _browser.value = _browser.value.copy(isLoading = true, errorMessage = null, softNoticeMessage = null)
             }
             try {
                 // Always fetch hidden entries into rawEntries so toggling show_hidden is instant,
@@ -1247,20 +1400,24 @@ class MainViewModel internal constructor(
                 }
                 val validSelected = _browser.value.selectedPaths.intersect(allChildren.map { it.path }.toSet())
 
-                // Evaluate GalleryScopePolicy (automatic DCIM / Pictures lens for Local & SAF)
+                // Evaluate GalleryScopePolicy (automatic DCIM / Pictures lens for Local & SAF; manual lens on leaf iCloud Photos albums)
                 val volRoots = knownVolumeRoots()
                 val overrides = galleryController.folderModePreferences()
                 val mediaRoot = GalleryScopePolicy.mediaRootFor(dir, volRoots)
+                val isICloudLeafPhotos = dir is VfsPath.ICloud &&
+                    ICloudFileSystem.isLeafPhotosAlbumPath(dir) &&
+                    allChildren.any { !it.isDirectory }
                 val isCandidate = mediaRoot != null ||
+                    isICloudLeafPhotos ||
                     overrides.resolveNearestAncestor(dir)?.second?.mode == FolderLensOverride.GALLERY
-                val hasNomedia = if (isCandidate) {
+                val hasNomedia = if (isCandidate && dir !is VfsPath.ICloud) {
                     withContext(ioDispatcher) {
                         deps.galleryRepository.vfsSource.hasNomediaUpTo(dir, mediaRoot)
                     }
                 } else {
                     false
                 }
-                val directOrSubMediaCount = if (isCandidate) {
+                val directOrSubMediaCount = if (isCandidate && dir !is VfsPath.ICloud) {
                     val hasAny = withContext(ioDispatcher) {
                         deps.galleryRepository.vfsSource.hasAnyMedia(
                             dir = dir,
@@ -1294,11 +1451,13 @@ class MainViewModel internal constructor(
                     savedStateHandle.remove<String>(STATE_GALLERY_SCOPE)
                 }
 
+                val softNotice = if (dir is VfsPath.ICloud) deps.icloudSoftNoticeFor(dir) else null
                 _browser.value = _browser.value.copy(
                     currentDirNode = dirStat,
                     rawEntries = allChildren,
                     isLoading = false,
                     errorMessage = null,
+                    softNoticeMessage = softNotice,
                     permissionRequired = false,
                     selectedPaths = validSelected,
                     lens = effectiveLens,
@@ -1323,7 +1482,11 @@ class MainViewModel internal constructor(
                 }
             } catch (e: Exception) {
                 val str = AppI18n.current()
-                val msg = e.message ?: str[Str.UNABLE_READ_FOLDER]
+                val msg = if (dir is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(e, str[Str.UNABLE_READ_FOLDER])
+                } else {
+                    e.message ?: str[Str.UNABLE_READ_FOLDER]
+                }
                 if (e is GDriveAuthException && e.needsInteraction && dir is VfsPath.GDrive) {
                     _snackbarMessages.tryEmit(
                         OperationCompletionEvent(
@@ -1334,6 +1497,37 @@ class MainViewModel internal constructor(
                             reauthGDriveServerId = dir.serverId,
                         ),
                     )
+                } else if (e is ICloudAuthException && dir is VfsPath.ICloud) {
+                    when (e.kind) {
+                        ICloudAuthErrorKind.REAUTH_REQUIRED -> {
+                            _snackbarMessages.tryEmit(
+                                OperationCompletionEvent(
+                                    id = "icloud-auth-${System.currentTimeMillis()}",
+                                    kind = OperationKind.COPY,
+                                    title = "iCloud",
+                                    snackbarMessage = str[Str.ICLOUD_SESSION_EXPIRED],
+                                    reauthICloudServerId = dir.serverId,
+                                ),
+                            )
+                        }
+                        ICloudAuthErrorKind.PCS_REQUIRED -> {
+                            val svc = e.pcsService ?: if (ICloudFileSystem.isPhotosPath(dir)) {
+                                ICloudPcsService.PHOTOS
+                            } else {
+                                ICloudPcsService.DRIVE
+                            }
+                            _snackbarMessages.tryEmit(
+                                OperationCompletionEvent(
+                                    id = "icloud-pcs-${System.currentTimeMillis()}",
+                                    kind = OperationKind.COPY,
+                                    title = "iCloud",
+                                    snackbarMessage = str[Str.ICLOUD_PCS_REQUIRED_MSG],
+                                    pcsICloudRequest = dir.serverId to svc,
+                                ),
+                            )
+                        }
+                        else -> Unit
+                    }
                 }
                 val needsPerm = dir is VfsPath.Local &&
                     (msg.contains("Permission", ignoreCase = true) || msg.contains("Cannot list", ignoreCase = true))
@@ -1342,6 +1536,7 @@ class MainViewModel internal constructor(
                     visibleEntries = emptyList(),
                     isLoading = false,
                     errorMessage = msg,
+                    softNoticeMessage = null,
                     permissionRequired = needsPerm,
                 )
             }
@@ -1436,6 +1631,26 @@ class MainViewModel internal constructor(
                     }
                 }
             }
+
+            is VfsPath.ICloud -> {
+                val baseIc = (rootBase as? VfsPath.ICloud)?.takeIf { it.serverId == dir.serverId }
+                    ?: deps.icloudServersRepository.findById(dir.serverId)?.rootPath
+                    ?: VfsPath.ICloud(dir.serverId, "/")
+                val baseNorm = baseIc.normalizedRemotePath
+                val dirNorm = dir.normalizedRemotePath
+                val prefix = if (baseNorm == "/") "/" else "$baseNorm/"
+                if (dirNorm == baseNorm || (baseNorm != "/" && !dirNorm.startsWith(prefix))) {
+                    crumbs.add(BreadcrumbCrumb(rootName, dir))
+                } else {
+                    crumbs.add(BreadcrumbCrumb(rootName, baseIc))
+                    val rel = if (baseNorm == "/") dirNorm.removePrefix("/") else dirNorm.removePrefix(prefix)
+                    var running = if (baseNorm == "/") "" else baseNorm
+                    for (seg in rel.split('/').filter { it.isNotEmpty() }) {
+                        running = "$running/$seg"
+                        crumbs.add(BreadcrumbCrumb(seg, VfsPath.ICloud(dir.serverId, running)))
+                    }
+                }
+            }
         }
         return crumbs
     }
@@ -1447,6 +1662,9 @@ class MainViewModel internal constructor(
         }
         if (path is VfsPath.GDrive) {
             return deps.gdriveServersRepository.findById(path.serverId)?.name ?: "Google Drive (${path.serverId})"
+        }
+        if (path is VfsPath.ICloud) {
+            return deps.icloudServersRepository.findById(path.serverId)?.name ?: "iCloud (${path.serverId})"
         }
         for (v in volumes.value) {
             val r = v.root ?: continue
@@ -1474,6 +1692,8 @@ class MainViewModel internal constructor(
                 ?: VfsPath.Ftp(path.serverId, "/")
             is VfsPath.GDrive -> deps.gdriveServersRepository.findById(path.serverId)?.rootPath
                 ?: VfsPath.GDrive(path.serverId, "/")
+            is VfsPath.ICloud -> deps.icloudServersRepository.findById(path.serverId)?.rootPath
+                ?: VfsPath.ICloud(path.serverId, "/")
         }
     }
 
@@ -1789,11 +2009,29 @@ class MainViewModel internal constructor(
                 }
                 else -> null
             }
+            val expiredICloudServerId = when {
+                (firstFailed != null && AppI18n.isICloudSessionExpiredMessage(firstFailed.second)) -> {
+                    (firstFailed.first as? VfsPath.ICloud)?.serverId
+                        ?: (destinationDir as? VfsPath.ICloud)?.serverId
+                }
+                else -> null
+            }
+            val pcsICloudReq = when {
+                (firstFailed != null && AppI18n.isICloudPcsRequiredMessage(firstFailed.second)) -> {
+                    val failedIc = (firstFailed.first as? VfsPath.ICloud) ?: (destinationDir as? VfsPath.ICloud)
+                    failedIc?.let { p ->
+                        val svc = if (ICloudFileSystem.isPhotosPath(p)) ICloudPcsService.PHOTOS else ICloudPcsService.DRIVE
+                        p.serverId to svc
+                    }
+                }
+                else -> null
+            }
             val sEnd = AppI18n.current()
-            val summary = if (expiredGDriveServerId != null && res.succeeded == 0) {
-                sEnd[Str.GDRIVE_SIGNIN_EXPIRED]
-            } else {
-                buildString {
+            val summary = when {
+                expiredGDriveServerId != null && res.succeeded == 0 -> sEnd[Str.GDRIVE_SIGNIN_EXPIRED]
+                expiredICloudServerId != null && res.succeeded == 0 -> sEnd[Str.ICLOUD_SESSION_EXPIRED]
+                pcsICloudReq != null && res.succeeded == 0 -> sEnd[Str.ICLOUD_PCS_REQUIRED_MSG]
+                else -> buildString {
                     append(
                         sEnd.format(
                             if (mode == TransferMode.COPY) Str.COPIED_ITEMS_TO else Str.MOVED_ITEMS_TO,
@@ -1801,13 +2039,18 @@ class MainViewModel internal constructor(
                             destinationLabel,
                         ),
                     )
-                    if (res.skipped > 0) append(sEnd.format(Str.SKIPPED_SUFFIX, res.skipped))
+                    if (res.warnings.isNotEmpty()) {
+                        append(" · ")
+                        append(sEnd.format(Str.ICLOUD_SKIPPED_EMPTY_WARNING_FMT, res.warnings.size))
+                    } else if (res.skipped > 0) {
+                        append(sEnd.format(Str.SKIPPED_SUFFIX, res.skipped))
+                    }
                     if (res.failed.isNotEmpty()) append(sEnd.format(Str.FAILED_SUFFIX, res.failed.size, res.failed.first().second))
                 }
             }
             OperationRunOutcome(
                 message = summary,
-                destinationToOpen = if (expiredGDriveServerId == null && destinationDir != _browser.value.currentDir) {
+                destinationToOpen = if (expiredGDriveServerId == null && expiredICloudServerId == null && pcsICloudReq == null && destinationDir != _browser.value.currentDir) {
                     destinationDir
                 } else {
                     null
@@ -1815,6 +2058,8 @@ class MainViewModel internal constructor(
                 openLabel = sEnd[Str.OPEN],
                 errorSummary = firstFailed?.second,
                 reauthGDriveServerId = expiredGDriveServerId,
+                reauthICloudServerId = expiredICloudServerId,
+                pcsICloudRequest = pcsICloudReq,
             )
         }
     }
@@ -1859,7 +2104,12 @@ class MainViewModel internal constructor(
                 }
                 reloadCurrentDirectory(silent = true)
             } catch (e: Exception) {
-                onError(e.message ?: AppI18n.current()[Str.FAILED_CREATE_FOLDER])
+                val msg = if (dir is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.FAILED_CREATE_FOLDER])
+                } else {
+                    e.message ?: AppI18n.current()[Str.FAILED_CREATE_FOLDER]
+                }
+                onError(msg)
             }
         }
     }
@@ -1878,14 +2128,24 @@ class MainViewModel internal constructor(
         vmScope.launch {
             try {
                 val created = withContext(ioDispatcher) {
-                    deps.fileOperations.createFile(dir, name.trim())
+                    val path = deps.fileOperations.createFile(dir, name.trim())
+                    // Spec §3.2 B4: standalone New File on iCloud Drive commits immediately (not left only in RAM)
+                    if (path is VfsPath.ICloud && !openInEditor) {
+                        deps.fileSystem.openOutput(path, append = false).useAbortable { }
+                    }
+                    path
                 }
                 reloadCurrentDirectory(silent = true)
                 if (openInEditor) {
                     openOverlay(OverlayScreen.TextEditor(created, forceEdit = true))
                 }
             } catch (e: Exception) {
-                onError(e.message ?: AppI18n.current()[Str.FAILED_CREATE_FILE])
+                val msg = if (dir is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.FAILED_CREATE_FILE])
+                } else {
+                    e.message ?: AppI18n.current()[Str.FAILED_CREATE_FILE]
+                }
+                onError(msg)
             }
         }
     }
@@ -1907,7 +2167,12 @@ class MainViewModel internal constructor(
                 reloadCurrentDirectory(silent = true)
                 onSuccess()
             } catch (e: Exception) {
-                onError(e.message ?: AppI18n.current()[Str.RENAME_FAILED])
+                val msg = if (item is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.RENAME_FAILED])
+                } else {
+                    e.message ?: AppI18n.current()[Str.RENAME_FAILED]
+                }
+                onError(msg)
             }
         }
     }
@@ -1916,12 +2181,13 @@ class MainViewModel internal constructor(
         if (items.isEmpty()) return
         clearSelection()
         val allGDrive = items.all { it is VfsPath.GDrive }
+        val allICloud = items.all { it is VfsPath.ICloud }
         val sStart = AppI18n.current()
         val label = if (items.size == 1) items.first().displayName else sStart.itemsCount(items.size)
         deps.operationRegistry.enqueue(
             context = context,
             kind = OperationKind.DELETE,
-            title = if (allGDrive) sStart.format(Str.MOVING_TO_TRASH, label) else sStart.format(Str.DELETING_ITEMS, label),
+            title = if (allGDrive || allICloud) sStart.format(Str.MOVING_TO_TRASH, label) else sStart.format(Str.DELETING_ITEMS, label),
         ) { _, sink ->
             val res = deps.fileOperations.delete(items, sink)
             deps.mediaScanNotifier.rescanFiles(items)
@@ -1934,11 +2200,28 @@ class MainViewModel internal constructor(
             } else {
                 null
             }
+            val expiredICloudId = if ((firstFailed != null && AppI18n.isICloudSessionExpiredMessage(firstFailed.second))) {
+                (firstFailed.first as? VfsPath.ICloud)?.serverId
+            } else {
+                null
+            }
+            val pcsICloudReq = if ((firstFailed != null && AppI18n.isICloudPcsRequiredMessage(firstFailed.second))) {
+                (firstFailed.first as? VfsPath.ICloud)?.let { it.serverId to ICloudPcsService.DRIVE }
+            } else {
+                null
+            }
             val sEnd = AppI18n.current()
             val msg = when {
                 expiredServerId != null && res.succeeded == 0 -> sEnd[Str.GDRIVE_SIGNIN_EXPIRED]
+                expiredICloudId != null && res.succeeded == 0 -> sEnd[Str.ICLOUD_SESSION_EXPIRED]
+                pcsICloudReq != null && res.succeeded == 0 -> sEnd[Str.ICLOUD_PCS_REQUIRED_MSG]
                 allGDrive && res.succeeded > 0 -> buildString {
                     append(sEnd[Str.MOVED_GDRIVE_TRASH])
+                    if (items.size > 1) append(sEnd.format(Str.ITEMS_PARENS, sEnd.itemsCount(res.succeeded)))
+                    if (res.failed.isNotEmpty()) append(sEnd.format(Str.FAILED_PARENS, res.failed.size))
+                }
+                allICloud && res.succeeded > 0 -> buildString {
+                    append(sEnd[Str.MOVED_ICLOUD_TRASH])
                     if (items.size > 1) append(sEnd.format(Str.ITEMS_PARENS, sEnd.itemsCount(res.succeeded)))
                     if (res.failed.isNotEmpty()) append(sEnd.format(Str.FAILED_PARENS, res.failed.size))
                 }
@@ -1951,6 +2234,8 @@ class MainViewModel internal constructor(
                 message = msg,
                 errorSummary = firstFailed?.second,
                 reauthGDriveServerId = expiredServerId,
+                reauthICloudServerId = expiredICloudId,
+                pcsICloudRequest = pcsICloudReq,
             )
         }
     }
@@ -2842,6 +3127,19 @@ class MainViewModel internal constructor(
                 }
             }
 
+            is VfsPath.ICloud -> {
+                val driveBase = if (ICloudFileSystem.isDrivePath(baseRoot)) {
+                    baseRoot.normalizedRemotePath
+                } else {
+                    "/${com.minifile.explorer.core.icloud.ICLOUD_ROOT_DRIVE}"
+                }
+                if (baseRoot.displayName.equals("Received", ignoreCase = true) && ICloudFileSystem.isDrivePath(baseRoot)) {
+                    baseRoot
+                } else {
+                    VfsPath.ICloud(baseRoot.serverId, "$driveBase/Received")
+                }
+            }
+
             is VfsPath.Saf -> baseRoot
         }
     }
@@ -2861,6 +3159,11 @@ class MainViewModel internal constructor(
 
             is VfsPath.GDrive -> {
                 val serverName = deps.gdriveServersRepository.findById(path.serverId)?.name ?: "Google Drive"
+                if (path.normalizedRemotePath == "/") serverName else "$serverName / ${path.displayName}"
+            }
+
+            is VfsPath.ICloud -> {
+                val serverName = deps.icloudServersRepository.findById(path.serverId)?.name ?: "iCloud"
                 if (path.normalizedRemotePath == "/") serverName else "$serverName / ${path.displayName}"
             }
 
@@ -2889,6 +3192,10 @@ class MainViewModel internal constructor(
         if (curDir != null && curWritable) {
             val curLabel = s.format(Str.CURRENT_DEST_FMT, friendlyShareDestinationLabel(curDir))
             addUnique("current", curLabel, curDir, ShareDestinationKind.CURRENT)
+        }
+
+        for (ic in icloudServers.value) {
+            addUnique("icloud:${ic.id}", ic.name, ic.driveRootPath, ShareDestinationKind.ICLOUD)
         }
 
         for (gd in gdriveServers.value) {
@@ -2970,6 +3277,7 @@ class MainViewModel internal constructor(
             selectedDestinationLabel = label ?: friendlyShareDestinationLabel(path),
             errorMessage = null,
             reauthGDriveServerId = null,
+            reauthICloudServerId = null,
         )
     }
 
@@ -2990,7 +3298,11 @@ class MainViewModel internal constructor(
 
     fun clearShareSaveError() {
         val cur = _saveSharedState.value ?: return
-        _saveSharedState.value = cur.copy(errorMessage = null, reauthGDriveServerId = null)
+        _saveSharedState.value = cur.copy(
+            errorMessage = null,
+            reauthGDriveServerId = null,
+            reauthICloudServerId = null,
+        )
     }
 
     fun startSaveSharedFiles(context: Context) {
@@ -3090,19 +3402,30 @@ class MainViewModel internal constructor(
                 res.saved.isEmpty() && res.failed.isNotEmpty() -> {
                     val err = res.failed.first().second
                     val latest = _saveSharedState.value
+                    if (res.pcsICloudRequest != null) {
+                        emitShareSnackbar(
+                            message = sEnd[Str.ICLOUD_PCS_REQUIRED_MSG],
+                            destinationToOpen = null,
+                            pcsICloudRequest = res.pcsICloudRequest,
+                        )
+                    }
                     if (latest != null) {
                         _saveSharedState.value = latest.copy(
                             isSaving = false,
                             progress = null,
                             errorMessage = err,
                             reauthGDriveServerId = res.reauthGDriveServerId,
+                            reauthICloudServerId = res.reauthICloudServerId,
                         )
                     } else {
-                        emitShareSnackbar(
-                            message = sEnd.format(Str.SAVE_FAILED_FMT, err),
-                            destinationToOpen = null,
-                            reauthGDriveServerId = res.reauthGDriveServerId,
-                        )
+                        if (res.pcsICloudRequest == null) {
+                            emitShareSnackbar(
+                                message = sEnd.format(Str.SAVE_FAILED_FMT, err),
+                                destinationToOpen = null,
+                                reauthGDriveServerId = res.reauthGDriveServerId,
+                                reauthICloudServerId = res.reauthICloudServerId,
+                            )
+                        }
                         drainNextPendingShare()
                     }
                 }
@@ -3146,6 +3469,8 @@ class MainViewModel internal constructor(
         message: String,
         destinationToOpen: VfsPath?,
         reauthGDriveServerId: String? = null,
+        reauthICloudServerId: String? = null,
+        pcsICloudRequest: Pair<String, ICloudPcsService>? = null,
     ) {
         val s = AppI18n.current()
         _snackbarMessages.tryEmit(
@@ -3157,6 +3482,8 @@ class MainViewModel internal constructor(
                 destinationToOpen = destinationToOpen,
                 openLabel = s[Str.OPEN],
                 reauthGDriveServerId = reauthGDriveServerId,
+                reauthICloudServerId = reauthICloudServerId,
+                pcsICloudRequest = pcsICloudRequest,
             ),
         )
     }

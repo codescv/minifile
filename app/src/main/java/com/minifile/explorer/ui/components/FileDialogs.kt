@@ -261,6 +261,7 @@ fun DeleteConfirmDialog(
 ) {
     val s = LocalAppStrings.current
     val allGDrive = nodes.isNotEmpty() && nodes.all { it.path is VfsPath.GDrive }
+    val allICloud = nodes.isNotEmpty() && nodes.all { it.path is VfsPath.ICloud }
     val title = if (nodes.size == 1) {
         s.format(Str.DELETE_SINGLE_TITLE, nodes.first().name)
     } else {
@@ -272,7 +273,11 @@ fun DeleteConfirmDialog(
         text = {
             Column {
                 Text(
-                    if (allGDrive) s[Str.DELETE_GDRIVE_NOTE] else s[Str.DELETE_PERMANENT_NOTE],
+                    when {
+                        allGDrive -> s[Str.DELETE_GDRIVE_NOTE]
+                        allICloud -> s[Str.ICLOUD_DELETE_TRASH_NOTE]
+                        else -> s[Str.DELETE_PERMANENT_NOTE]
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -704,13 +709,15 @@ fun PropertiesSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = {
-                        onDismiss()
-                        onRequestRename()
-                    },
-                ) {
-                    Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = s[Str.RENAME])
+                if (node.canWrite) {
+                    IconButton(
+                        onClick = {
+                            onDismiss()
+                            onRequestRename()
+                        },
+                    ) {
+                        Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = s[Str.RENAME])
+                    }
                 }
             }
 
@@ -752,6 +759,7 @@ fun PropertiesSheet(
                 is VfsPath.Saf -> "${p.treeUri} (${p.documentId})"
                 is VfsPath.Ftp -> p.serialize()
                 is VfsPath.GDrive -> p.serialize()
+                is VfsPath.ICloud -> p.serialize()
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -812,19 +820,21 @@ fun PropertiesSheet(
                 )
             }
             if (node.isDirectory) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(s[Str.HIDE_FROM_GALLERY_NOMEDIA])
-                    Switch(
-                        checked = node.hasNomedia,
-                        onCheckedChange = {
-                            onToggleNomedia()
-                            onDismiss()
-                        },
-                    )
+                if (node.canWrite) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(s[Str.HIDE_FROM_GALLERY_NOMEDIA])
+                        Switch(
+                            checked = node.hasNomedia,
+                            onCheckedChange = {
+                                onToggleNomedia()
+                                onDismiss()
+                            },
+                        )
+                    }
                 }
             } else {
                 HorizontalDivider()

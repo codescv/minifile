@@ -93,6 +93,7 @@ data class FolderModePreferences(
             is VfsPath.Saf -> "saf:${path.treeUri}#${path.documentId.trimEnd('/')}"
             is VfsPath.Ftp -> path.serialize()
             is VfsPath.GDrive -> path.serialize()
+            is VfsPath.ICloud -> path.serialize()
         }
 
         fun ancestorChain(path: VfsPath): List<VfsPath> {
@@ -145,6 +146,16 @@ data class FolderModePreferences(
                     var cur = path.normalizedRemotePath
                     while (true) {
                         chain.add(VfsPath.GDrive(path.serverId, cur))
+                        if (cur == "/") break
+                        val idx = cur.lastIndexOf('/')
+                        cur = if (idx <= 0) "/" else cur.substring(0, idx)
+                    }
+                }
+
+                is VfsPath.ICloud -> {
+                    var cur = path.normalizedRemotePath
+                    while (true) {
+                        chain.add(VfsPath.ICloud(path.serverId, cur))
                         if (cur == "/") break
                         val idx = cur.lastIndexOf('/')
                         cur = if (idx <= 0) "/" else cur.substring(0, idx)
@@ -204,7 +215,7 @@ object GalleryScopePolicy {
         val relative = when (path) {
             is VfsPath.Local -> extractLocalRelativeSegments(path, volumeRoots)
             is VfsPath.Saf -> extractSafRelativeSegments(path, volumeRoots)
-            is VfsPath.Ftp, is VfsPath.GDrive -> return null
+            is VfsPath.Ftp, is VfsPath.GDrive, is VfsPath.ICloud -> return null
         } ?: return null
 
         if (relative.isEmpty()) return null
@@ -267,7 +278,7 @@ object GalleryScopePolicy {
                 }
             }
 
-            is VfsPath.Ftp, is VfsPath.GDrive -> null
+            is VfsPath.Ftp, is VfsPath.GDrive, is VfsPath.ICloud -> null
         }
     }
 
@@ -279,8 +290,8 @@ object GalleryScopePolicy {
         hasNomediaInDirOrAncestorToMediaRoot: Boolean = false,
         mediaCountInSubtree: Int = 1,
     ): ScopeDecision {
-        // 1. Remote backends (FTP / GDrive) never auto-open; only explicit override = GALLERY activates.
-        if (dir is VfsPath.Ftp || dir is VfsPath.GDrive) {
+        // 1. Remote backends (FTP / GDrive / iCloud) never auto-open; only explicit override = GALLERY activates.
+        if (dir is VfsPath.Ftp || dir is VfsPath.GDrive || dir is VfsPath.ICloud) {
             val override = overrides.resolveNearestAncestor(dir)?.second
             return if (override?.mode == FolderLensOverride.GALLERY) {
                 ScopeDecision(

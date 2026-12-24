@@ -217,6 +217,14 @@ fun FavoritesScreen(
                                         modifier = Modifier.size(15.dp),
                                     )
                                 }
+                                if (fav.path is VfsPath.ICloud) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        Icons.Filled.Cloud,
+                                        contentDescription = "iCloud",
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
                         },
                         supportingContent = {
@@ -225,6 +233,7 @@ fun FavoritesScreen(
                                 is VfsPath.Saf -> p.documentId
                                 is VfsPath.Ftp -> p.serialize()
                                 is VfsPath.GDrive -> p.serialize()
+                                is VfsPath.ICloud -> p.serialize()
                             }
                             Text(
                                 text = if (isAvailable) sub else s.format(Str.UNAVAILABLE_PREFIX, sub),

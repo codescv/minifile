@@ -1,17 +1,21 @@
 package com.minifile.explorer.core.ops
 
 import com.minifile.explorer.core.diag.Diag
+import com.minifile.explorer.core.icloud.ICloudErrorMapper
 import com.minifile.explorer.core.model.Clock
 import com.minifile.explorer.core.model.FolderStats
 import com.minifile.explorer.core.model.OperationKind
 import com.minifile.explorer.core.model.OperationProgress
 import com.minifile.explorer.core.model.OperationResult
+import com.minifile.explorer.core.vfs.EmptyFileUnsupportedException
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.text.Normalizer
 import java.util.Locale
 
 enum class ConflictResolution {
@@ -107,11 +111,12 @@ class FileOperations(
         var succeeded = 0
         var skipped = 0
         val failed = mutableListOf<Pair<VfsPath, String>>()
+        val warnings = mutableListOf<String>()
         var bytesDone = 0L
 
         for ((index, src) in items.withIndex()) {
             if (sink.isCancelled()) {
-                return OperationResult(succeeded, skipped, failed, cancelled = true)
+                return OperationResult(succeeded, skipped, failed, cancelled = true, warnings = warnings)
             }
             val srcNode = runCatching { fs.stat(src) }.getOrNull()
             if (srcNode == null) {
@@ -144,9 +149,11 @@ class FileOperations(
             )
 
             try {
+                val caseInsensitive = isCaseInsensitiveDest(dstDir)
                 val existingChildren = fs.list(dstDir, includeHidden = true)
                 val existingNames = existingChildren.mapTo(HashSet()) { it.name }
-                val existingTarget = existingChildren.firstOrNull { it.name == srcNode.name }
+                val srcKey = nameKey(srcNode.name, caseInsensitive)
+                val existingTarget = existingChildren.firstOrNull { nameKey(it.name, caseInsensitive) == srcKey }
 
                 if (deleteSource && !sameDir && existingTarget == null) {
                     val fastMoved = fs.moveWithinSameBackend(src, dstDir)
@@ -160,7 +167,12 @@ class FileOperations(
                 val overwriteExisting: Boolean
 
                 if (sameDir) {
-                    targetName = PathUtils.uniqueName(srcNode.name, existingNames, srcNode.isDirectory)
+                    targetName = PathUtils.uniqueName(
+                        srcNode.name,
+                        existingNames,
+                        srcNode.isDirectory,
+                        caseInsensitive = caseInsensitive,
+                    )
                     overwriteExisting = false
                 } else if (existingTarget != null) {
                     when (resolver.resolve(srcNode, existingTarget)) {
@@ -170,12 +182,17 @@ class FileOperations(
                         }
 
                         ConflictResolution.KEEP_BOTH -> {
-                            targetName = PathUtils.uniqueName(srcNode.name, existingNames, srcNode.isDirectory)
+                            targetName = PathUtils.uniqueName(
+                                srcNode.name,
+                                existingNames,
+                                srcNode.isDirectory,
+                                caseInsensitive = caseInsensitive,
+                            )
                             overwriteExisting = false
                         }
 
                         ConflictResolution.OVERWRITE -> {
-                            targetName = srcNode.name
+                            targetName = existingTarget.name
                             overwriteExisting = true
                         }
                     }
@@ -191,6 +208,8 @@ class FileOperations(
                     overwrite = overwriteExisting,
                     resolver = resolver,
                     sink = sink,
+                    skipEmptyUnsupported = !deleteSource,
+                    warnings = warnings,
                     onBytes = { delta ->
                         bytesDone += delta
                         val elapsedSec = ((clock.nowMs() - startMs).coerceAtLeast(1L)) / 1000.0
@@ -210,10 +229,14 @@ class FileOperations(
                 )
 
                 if (outcome.cancelled) {
-                    return OperationResult(succeeded, skipped, failed, cancelled = true)
+                    return OperationResult(succeeded, skipped, failed, cancelled = true, warnings = warnings)
                 }
+                skipped += outcome.skippedEmptyCount
 
                 if (deleteSource) {
+                    if (outcome.skippedEmptyCount > 0) {
+                        throw IOException("Skipped empty file(s); original kept intact")
+                    }
                     val createdStat = fs.stat(outcome.targetPath)
                         ?: throw IOException("Verification failed: destination missing after copy")
                     val isExportedWorkspaceDoc = src is VfsPath.GDrive &&
@@ -229,17 +252,33 @@ class FileOperations(
                     val delRes = deleteSingleRecursive(src, sink)
                     if (!delRes) {
                         if (sink.isCancelled()) {
-                            return OperationResult(succeeded, skipped, failed, cancelled = true)
+                            return OperationResult(succeeded, skipped, failed, cancelled = true, warnings = warnings)
                         }
                         throw IOException("Copied item, but could not remove original source")
                     }
                 }
                 succeeded++
+            } catch (emptyErr: EmptyFileUnsupportedException) {
+                Diag.breadcrumb(Diag.VFS) {
+                    "op=${if (deleteSource) "move" else "copy"} skipped_empty=${srcNode.name} err=${emptyErr.message}"
+                }
+                if (!deleteSource && items.size > 1) {
+                    skipped++
+                    warnings.add("${srcNode.name}: ${emptyErr.message ?: "Empty file skipped"}")
+                } else {
+                    failed.add(src to (emptyErr.message ?: emptyErr::class.java.simpleName))
+                }
             } catch (t: Throwable) {
                 Diag.breadcrumb(Diag.VFS) {
                     "op=${if (deleteSource) "move" else "copy"} scheme=${src.javaClass.simpleName} err=${t.javaClass.simpleName}: ${t.message}"
                 }
-                failed.add(src to (t.message ?: t::class.java.simpleName))
+                val isICloud = src is VfsPath.ICloud || dstDir is VfsPath.ICloud
+                val msg = if (isICloud) {
+                    ICloudErrorMapper.userMessageForTransfer(t)
+                } else {
+                    t.message ?: t::class.java.simpleName
+                }
+                failed.add(src to msg)
             }
         }
 
@@ -248,13 +287,21 @@ class FileOperations(
             skipped = skipped,
             failed = failed,
             cancelled = sink.isCancelled(),
+            warnings = warnings,
         )
     }
 
     private data class CopyEntryOutcome(
         val targetPath: VfsPath,
         val cancelled: Boolean,
+        val skippedEmptyCount: Int = 0,
     )
+
+    private fun isCaseInsensitiveDest(dst: VfsPath): Boolean =
+        dst is VfsPath.ICloud || dst is VfsPath.Saf
+
+    private fun nameKey(name: String, caseInsensitive: Boolean): String =
+        if (caseInsensitive) Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT) else name
 
     private suspend fun copyEntryRecursive(
         srcNode: VfsNode,
@@ -263,13 +310,18 @@ class FileOperations(
         overwrite: Boolean,
         resolver: ConflictResolver,
         sink: ProgressSink,
+        skipEmptyUnsupported: Boolean = false,
+        warnings: MutableList<String> = mutableListOf(),
         onBytes: (Long) -> Unit,
     ): CopyEntryOutcome {
         if (sink.isCancelled()) {
             return CopyEntryOutcome(dstParent, cancelled = true)
         }
+        val caseInsensitive = isCaseInsensitiveDest(dstParent)
+        val targetNameKey = nameKey(targetName, caseInsensitive)
         if (srcNode.isDirectory) {
-            val existing = fs.list(dstParent, includeHidden = true).firstOrNull { it.name == targetName }
+            val existing = fs.list(dstParent, includeHidden = true)
+                .firstOrNull { nameKey(it.name, caseInsensitive) == targetNameKey }
             val dstSubDir = if (existing != null) {
                 if (!existing.isDirectory) {
                     if (!overwrite) throw IOException("Cannot replace file '$targetName' with folder")
@@ -282,45 +334,80 @@ class FileOperations(
                 fs.createDirectory(dstParent, targetName)
             }
 
+            var skippedEmpty = 0
             if (!srcNode.isSymlink) {
                 val children = fs.list(srcNode.path, includeHidden = true)
-                val dstChildMap = fs.list(dstSubDir, includeHidden = true).associateBy { it.name }.toMutableMap()
+                val dstChildList = fs.list(dstSubDir, includeHidden = true)
+                val dstChildByKey = dstChildList.associateBy { nameKey(it.name, caseInsensitive) }.toMutableMap()
+                val dstExistingNames = dstChildList.mapTo(HashSet()) { it.name }
                 for (child in children) {
                     if (sink.isCancelled()) {
-                        return CopyEntryOutcome(dstSubDir, cancelled = true)
+                        return CopyEntryOutcome(dstSubDir, cancelled = true, skippedEmptyCount = skippedEmpty)
                     }
-                    val conflict = dstChildMap[child.name]
+                    val conflict = dstChildByKey[nameKey(child.name, caseInsensitive)]
                     var childTargetName = child.name
                     var childOverwrite = overwrite
                     if (conflict != null && !overwrite) {
                         when (resolver.resolve(child, conflict)) {
                             ConflictResolution.SKIP -> continue
-                            ConflictResolution.OVERWRITE -> childOverwrite = true
+                            ConflictResolution.OVERWRITE -> {
+                                childTargetName = conflict.name
+                                childOverwrite = true
+                            }
                             ConflictResolution.KEEP_BOTH -> {
-                                childTargetName = PathUtils.uniqueName(child.name, dstChildMap.keys, child.isDirectory)
+                                childTargetName = PathUtils.uniqueName(
+                                    child.name,
+                                    dstExistingNames,
+                                    child.isDirectory,
+                                    caseInsensitive = caseInsensitive,
+                                )
+                                dstExistingNames.add(childTargetName)
                             }
                         }
+                    } else if (conflict != null && overwrite) {
+                        childTargetName = conflict.name
                     }
-                    val subOut = copyEntryRecursive(
-                        srcNode = child,
-                        dstParent = dstSubDir,
-                        targetName = childTargetName,
-                        overwrite = childOverwrite,
-                        resolver = resolver,
-                        sink = sink,
-                        onBytes = onBytes,
-                    )
-                    if (subOut.cancelled) {
-                        return CopyEntryOutcome(dstSubDir, cancelled = true)
+                    try {
+                        val subOut = copyEntryRecursive(
+                            srcNode = child,
+                            dstParent = dstSubDir,
+                            targetName = childTargetName,
+                            overwrite = childOverwrite,
+                            resolver = resolver,
+                            sink = sink,
+                            skipEmptyUnsupported = skipEmptyUnsupported,
+                            warnings = warnings,
+                            onBytes = onBytes,
+                        )
+                        skippedEmpty += subOut.skippedEmptyCount
+                        if (subOut.cancelled) {
+                            return CopyEntryOutcome(dstSubDir, cancelled = true, skippedEmptyCount = skippedEmpty)
+                        }
+                        dstExistingNames.add(childTargetName)
+                        dstChildByKey[nameKey(childTargetName, caseInsensitive)] = child.copy(
+                            path = subOut.targetPath,
+                            name = childTargetName,
+                        )
+                    } catch (emptyErr: EmptyFileUnsupportedException) {
+                        if (skipEmptyUnsupported && !child.isDirectory) {
+                            Diag.breadcrumb(Diag.VFS) {
+                                "copy_dir skipped_empty=${child.name} err=${emptyErr.message}"
+                            }
+                            skippedEmpty++
+                            warnings.add("${child.name}: ${emptyErr.message ?: "Empty file skipped"}")
+                        } else {
+                            throw emptyErr
+                        }
                     }
                 }
             }
             if (srcNode.lastModified > 0L) {
                 runCatching { fs.setLastModified(dstSubDir, srcNode.lastModified) }
             }
-            return CopyEntryOutcome(dstSubDir, cancelled = false)
+            return CopyEntryOutcome(dstSubDir, cancelled = false, skippedEmptyCount = skippedEmpty)
         } else {
-            val existing = fs.list(dstParent, includeHidden = true).firstOrNull { it.name == targetName }
+            val existing = fs.list(dstParent, includeHidden = true)
+                .firstOrNull { nameKey(it.name, caseInsensitive) == targetNameKey }
             val dstFile = if (existing != null) {
                 if (existing.isDirectory) {
                     throw IOException("Cannot overwrite directory '$targetName' with a file")
@@ -337,7 +424,7 @@ class FileOperations(
             var completed = false
             try {
                 fs.openInput(srcNode.path).use { input ->
-                    fs.openOutput(dstFile, append = false).use { output ->
+                    fs.openOutput(dstFile, append = false).useAbortable(shouldAbort = { sink.isCancelled() }) { output ->
                         val buf = ByteArray(bufferSize)
                         while (true) {
                             if (sink.isCancelled()) {
@@ -356,7 +443,11 @@ class FileOperations(
                 completed = true
             } finally {
                 if (!completed && createdNew) {
-                    runCatching { fs.delete(dstFile) }
+                    if (dstFile is VfsPath.ICloud) {
+                        runCatching { fs.discardPendingCreate(dstFile) }
+                    } else {
+                        runCatching { fs.delete(dstFile) }
+                    }
                 }
             }
 
@@ -400,7 +491,12 @@ class FileOperations(
                     failed.add(path to "Could not delete item")
                 }
             } catch (t: Throwable) {
-                failed.add(path to (t.message ?: t::class.java.simpleName))
+                val msg = if (path is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(t)
+                } else {
+                    t.message ?: t::class.java.simpleName
+                }
+                failed.add(path to msg)
             }
         }
         return OperationResult(succeeded, 0, failed, cancelled = sink.isCancelled())
@@ -408,7 +504,7 @@ class FileOperations(
 
     private suspend fun deleteSingleRecursive(path: VfsPath, sink: ProgressSink): Boolean {
         if (sink.isCancelled()) return false
-        if (path is VfsPath.GDrive) {
+        if (path is VfsPath.GDrive || path is VfsPath.ICloud) {
             return fs.delete(path)
         }
         val node = fs.stat(path) ?: return false

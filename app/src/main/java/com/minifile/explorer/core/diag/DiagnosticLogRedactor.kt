@@ -28,7 +28,13 @@ object DiagnosticLogRedactor {
     private const val SECRET_KEY =
         "(?:[A-Za-z0-9]+[_-])*(?:pass|password|passwd|pwd|passphrase|psk|secret|client_secret|" +
             "access_token|refresh_token|id_token|api_key|api-key|apikey|" +
-            "x_api_key|x-api-key|x_goog_api_key|x-goog-api-key|pin)"
+            "x_api_key|x-api-key|x_goog_api_key|x-goog-api-key|pin|" +
+            "scnt|x-apple-id-session-id|x_apple_id_session_id|" +
+            "x-apple-session-token|x_apple_session_token|" +
+            "x-apple-twosv-trust-token|x_apple_twosv_trust_token|" +
+            "x-apple-auth-attributes|x_apple_auth_attributes|" +
+            "dswebauthtoken|trusttoken|session_token|session_id|" +
+            "securitycode|wrapping_key|wrappingkey|receipt|cookie|set-cookie)"
 
     /** Unrolled possessive JSON string body: avoids recursive backtracking on 4k+ char values. */
     private const val JSON_STRING_BODY = """[^"\\]*+(?:\\.[^"\\]*+)*+"""
@@ -62,8 +68,38 @@ object DiagnosticLogRedactor {
         RegexOption.IGNORE_CASE,
     )
 
+    private val icloudContentUrl = Regex(
+        """(https?://[A-Za-z0-9.-]+\.icloud-content\.com(?:\.cn)?(?::\d+)?)(?!/(?:$REDACTED_LITERAL)(?=[\s"',}\])]|\\n|$))(/(?:[^\s"',)}\\]|\}(?=[^\s"',)\\])|\\(?!n))*+)""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val authHeader = Regex(
         """(?:(?<=\\n)|\b)(Authorization\s*:\s*)(Bearer|Basic)\s+(?!$REDACTED_LITERAL)$VALUE""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val cookieHeaderLine = Regex(
+        """(?:(?<=\\n)|(?<=\n)|^|\b)((?:Set-)?Cookie\s*:\s*)((?:(?!\\n)[^\r\n])*+)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val appleNamedCookies = Regex(
+        """\b(X-APPLE-WEBAUTH-[A-Z0-9_-]+|X_APPLE_[A-Z0-9_-]+|DES[0-9a-fA-F]{8,}|acn01|aasp(?:_[A-Za-z0-9_-]+)?)(=)(?!$REDACTED_LITERAL)("$JSON_STRING_BODY"|[^;\s"',}\\]*+(?:\\(?!n)[^;\s"',}\\]*+)*+)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val jsonTrustTokensArray = Regex(
+        """("trustTokens"\s*:\s*)\[([^\]]*+)\]""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val jsonSecurityCodeObj = Regex(
+        """("securityCode"\s*:\s*\{\s*"code"\s*:\s*)"$JSON_STRING_BODY"(\s*\})""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val jsonSrpField = Regex(
+        """("(?:m1|m2|salt|a|b)"\s*:\s*)"($JSON_STRING_BODY)"""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -126,7 +162,26 @@ object DiagnosticLogRedactor {
         var s = input
         s = wifiPassword.replace(s) { m -> m.groupValues[1] + REDACTED }
         s = urlCredentials.replace(s) { m -> "${m.groupValues[1]}://${m.groupValues[2]}:$REDACTED@" }
+        s = icloudContentUrl.replace(s) { m -> "${m.groupValues[1]}/$REDACTED" }
         s = authHeader.replace(s) { m -> "${m.groupValues[1]}${m.groupValues[2]} $REDACTED" }
+        s = cookieHeaderLine.replace(s) { m ->
+            val prefix = m.groupValues[1]
+            val body = m.groupValues[2]
+            prefix + redactCookieHeaderBody(isSetCookie = prefix.startsWith("Set-", ignoreCase = true), body = body)
+        }
+        s = appleNamedCookies.replace(s) { m ->
+            val v = m.groupValues[3]
+            if (v.isEmpty()) m.value else "${m.groupValues[1]}${m.groupValues[2]}$REDACTED"
+        }
+        s = jsonTrustTokensArray.replace(s) { m ->
+            val inside = m.groupValues[2].trim()
+            if (inside.isEmpty()) m.value else "${m.groupValues[1]}[\"$REDACTED\"]"
+        }
+        s = jsonSecurityCodeObj.replace(s) { m -> "${m.groupValues[1]}\"$REDACTED\"${m.groupValues[2]}" }
+        s = jsonSrpField.replace(s) { m ->
+            val v = m.groupValues[2]
+            if (v.length >= 16 && v != REDACTED) "${m.groupValues[1]}\"$REDACTED\"" else m.value
+        }
         s = jsonSecret.replace(s) { m -> m.groupValues[1] + "\"" + REDACTED + "\"" }
         s = querySecret.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + REDACTED }
         s = kvSecretDoubleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "\"" + REDACTED + "\"" }
@@ -139,6 +194,30 @@ object DiagnosticLogRedactor {
         s = kvTokenSingleQuoted.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + "'" + tokenPrefix(m.groupValues[3]) + "'" }
         s = kvToken.replace(s) { m -> m.groupValues[1] + m.groupValues[2] + tokenPrefix(m.groupValues[3]) }
         return s
+    }
+
+    private fun redactCookieHeaderBody(isSetCookie: Boolean, body: String): String {
+        if (body.isBlank() || body.trim() == REDACTED) return body
+        val parts = body.split(';')
+        val out = ArrayList<String>(parts.size)
+        for ((idx, rawPart) in parts.withIndex()) {
+            val eq = rawPart.indexOf('=')
+            if (isSetCookie && idx > 0) {
+                // Keep Set-Cookie attributes (Path, Domain, Max-Age, Expires, SameSite, Secure, HttpOnly)
+                out.add(rawPart)
+            } else if (eq >= 0) {
+                val name = rawPart.substring(0, eq)
+                val value = rawPart.substring(eq + 1)
+                if (value.isBlank() || value.trim() == REDACTED) {
+                    out.add(rawPart)
+                } else {
+                    out.add("$name=$REDACTED")
+                }
+            } else {
+                out.add(rawPart)
+            }
+        }
+        return out.joinToString(";")
     }
 
     /**

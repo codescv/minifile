@@ -8,6 +8,7 @@ import com.minifile.explorer.core.vfs.NameValidation
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -68,7 +69,12 @@ class ZipArchiver(
         }
 
         val existingNames = fs.list(dstDir, includeHidden = true).mapTo(HashSet()) { it.name }
-        val uniqueArchiveName = PathUtils.uniqueName(normalizedName, existingNames, isDirectory = false)
+        val uniqueArchiveName = PathUtils.uniqueName(
+            normalizedName,
+            existingNames,
+            isDirectory = false,
+            caseInsensitive = dstDir is VfsPath.ICloud || dstDir is VfsPath.Saf,
+        )
         val archivePath = fs.createFile(dstDir, uniqueArchiveName, "application/zip")
 
         var completed = false
@@ -76,7 +82,8 @@ class ZipArchiver(
         val addedEntries = HashSet<String>()
 
         try {
-            ZipOutputStream(BufferedOutputStream(fs.openOutput(archivePath, append = false)), Charsets.UTF_8).use { zos ->
+            fs.openOutput(archivePath, append = false).useAbortable(shouldAbort = { sink.isCancelled() }) { rawOut ->
+                val zos = ZipOutputStream(BufferedOutputStream(rawOut), Charsets.UTF_8)
                 if (level == Deflater.NO_COMPRESSION) {
                     zos.setLevel(Deflater.NO_COMPRESSION)
                 } else {
@@ -142,17 +149,29 @@ class ZipArchiver(
                     usedTopNames.add(topName)
                     writeNode(node, topName)
                 }
+                if (!sink.isCancelled()) {
+                    zos.finish()
+                    zos.flush()
+                }
             }
 
             if (sink.isCancelled()) {
-                runCatching { fs.delete(archivePath) }
+                if (archivePath is VfsPath.ICloud) {
+                    runCatching { fs.discardPendingCreate(archivePath) }
+                } else {
+                    runCatching { fs.delete(archivePath) }
+                }
                 throw IOException("Compression cancelled")
             }
             completed = true
             return archivePath
         } finally {
             if (!completed) {
-                runCatching { fs.delete(archivePath) }
+                if (archivePath is VfsPath.ICloud) {
+                    runCatching { fs.discardPendingCreate(archivePath) }
+                } else {
+                    runCatching { fs.delete(archivePath) }
+                }
             }
         }
     }
@@ -493,9 +512,9 @@ class ZipArchiver(
 
         var ok = false
         try {
-            fs.openOutput(targetPath, append = false).use { out ->
+            fs.openOutput(targetPath, append = false).useAbortable(shouldAbort = { sink.isCancelled() }) { out ->
                 val buf = ByteArray(bufferSize)
-                val stream = contentStream ?: return@use
+                val stream = contentStream ?: return@useAbortable
                 while (true) {
                     if (sink.isCancelled()) return
                     val n = stream.read(buf)
@@ -513,7 +532,11 @@ class ZipArchiver(
             ok = true
         } finally {
             if (!ok && existingStat == null) {
-                runCatching { fs.delete(targetPath) }
+                if (targetPath is VfsPath.ICloud) {
+                    runCatching { fs.discardPendingCreate(targetPath) }
+                } else {
+                    runCatching { fs.delete(targetPath) }
+                }
             }
         }
 

@@ -377,6 +377,7 @@ data class OperationResult(
     val skipped: Int,
     val failed: List<Pair<VfsPath, String>>,
     val cancelled: Boolean,
+    val warnings: List<String> = emptyList(),
 )
 
 data class FolderStats(

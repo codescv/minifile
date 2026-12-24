@@ -10,6 +10,7 @@ import com.minifile.explorer.core.ops.ProgressSink
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -518,27 +519,37 @@ class L2capPeerTransferEngine(
                 writeError = e as? IOException ?: IOException(e.message, e)
                 null
             }
-            try {
+            if (out != null) {
+                out.useAbortable(shouldAbort = { writeError != null || isCancelled() || written < size }) { stream ->
+                    while (written < size) {
+                        if (isCancelled()) return FileOutcome.Cancelled
+                        val want = minOf(size - written, buf.size.toLong()).toInt()
+                        val n = input.read(buf, 0, want)
+                        if (n < 0) throw EOFException("MFL2 stream closed mid-file")
+                        if (n == 0) continue
+                        if (writeError == null) {
+                            try {
+                                stream.write(buf, 0, n)
+                            } catch (e: IOException) {
+                                // Keep draining so the stream stays framed, then report the storage error.
+                                writeError = e
+                            }
+                        }
+                        written += n
+                        onBytes(written)
+                    }
+                    if (writeError == null) stream.flush()
+                }
+            } else {
                 while (written < size) {
                     if (isCancelled()) return FileOutcome.Cancelled
                     val want = minOf(size - written, buf.size.toLong()).toInt()
                     val n = input.read(buf, 0, want)
                     if (n < 0) throw EOFException("MFL2 stream closed mid-file")
                     if (n == 0) continue
-                    if (writeError == null) {
-                        try {
-                            out?.write(buf, 0, n)
-                        } catch (e: IOException) {
-                            // Keep draining so the stream stays framed, then report the storage error.
-                            writeError = e
-                        }
-                    }
                     written += n
                     onBytes(written)
                 }
-                if (writeError == null) out?.flush()
-            } finally {
-                runCatching { out?.close() }
             }
             writeError?.let { return FileOutcome.Rejected("Could not save '$leaf': ${it.message ?: "storage error"}") }
 

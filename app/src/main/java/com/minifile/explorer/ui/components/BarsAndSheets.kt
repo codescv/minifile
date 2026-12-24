@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -163,6 +164,7 @@ fun SelectionBottomBar(
     val singleIsZip = single != null && !single.isDirectory &&
         PathUtils.extensionOf(single.name) == "zip"
     val allFolders = selectedNodes.isNotEmpty() && selectedNodes.all { it.isDirectory }
+    val allWritable = selectedNodes.isNotEmpty() && selectedNodes.all { it.canWrite }
 
     BottomAppBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -189,15 +191,17 @@ fun SelectionBottomBar(
                     Spacer(Modifier.width(4.dp))
                     Text(s[Str.COPY])
                 }
-                TextButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error)
+                if (allWritable) {
+                    TextButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error)
+                    }
                 }
             } else {
                 TextButton(onClick = onCopy) {
@@ -205,20 +209,22 @@ fun SelectionBottomBar(
                     Spacer(Modifier.width(4.dp))
                     Text(s[Str.COPY])
                 }
-                TextButton(onClick = onCut) {
-                    Icon(Icons.Filled.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(s[Str.CUT])
-                }
-                TextButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error)
+                if (allWritable) {
+                    TextButton(onClick = onCut) {
+                        Icon(Icons.Filled.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(s[Str.CUT])
+                    }
+                    TextButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 TextButton(onClick = onShare) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -234,7 +240,7 @@ fun SelectionBottomBar(
                     expanded = moreExpanded,
                     onDismissRequest = { moreExpanded = false },
                 ) {
-                    if (variant == SelectionBarVariant.MEDIA) {
+                    if (variant == SelectionBarVariant.MEDIA && allWritable) {
                         DropdownMenuItem(
                             text = { Text(s[Str.CUT]) },
                             onClick = {
@@ -252,7 +258,7 @@ fun SelectionBottomBar(
                             )
                         }
                     }
-                    if (single != null) {
+                    if (single != null && single.canWrite) {
                         DropdownMenuItem(
                             text = { Text(s[Str.RENAME]) },
                             onClick = {
@@ -268,13 +274,15 @@ fun SelectionBottomBar(
                             onMoreAction(SelectionMoreAction.COPY_TO_FAVORITE)
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text(s[Str.MOVE_TO_FAVORITE]) },
-                        onClick = {
-                            moreExpanded = false
-                            onMoreAction(SelectionMoreAction.MOVE_TO_FAVORITE)
-                        },
-                    )
+                    if (allWritable) {
+                        DropdownMenuItem(
+                            text = { Text(s[Str.MOVE_TO_FAVORITE]) },
+                            onClick = {
+                                moreExpanded = false
+                                onMoreAction(SelectionMoreAction.MOVE_TO_FAVORITE)
+                            },
+                        )
+                    }
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(s[Str.COMPRESS_TO_ZIP]) },
@@ -310,7 +318,7 @@ fun SelectionBottomBar(
                             },
                         )
                     }
-                    if (allFolders) {
+                    if (allFolders && allWritable) {
                         DropdownMenuItem(
                             text = { Text(s[Str.HIDE_FROM_GALLERY_NOMEDIA]) },
                             onClick = {
@@ -704,6 +712,14 @@ fun FavoritePickerSheet(
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }
+                                    if (fav.path is VfsPath.ICloud) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.Filled.Cloud,
+                                            contentDescription = "iCloud",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
                                 }
                             },
                             supportingContent = {
@@ -712,6 +728,7 @@ fun FavoritePickerSheet(
                                     is VfsPath.Saf -> p.documentId
                                     is VfsPath.Ftp -> p.serialize()
                                     is VfsPath.GDrive -> p.serialize()
+                                    is VfsPath.ICloud -> p.serialize()
                                 }
                                 Text(
                                     text = if (reason != null) "$reason · $pathLabel" else pathLabel,

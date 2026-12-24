@@ -5,6 +5,7 @@ import com.minifile.explorer.core.model.GDriveServerBookmark
 import com.minifile.explorer.core.model.JsonValue
 import com.minifile.explorer.core.model.Logger
 import com.minifile.explorer.core.model.MiniJson
+import com.minifile.explorer.core.vfs.AbortableOutputStream
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
@@ -859,7 +860,7 @@ class GoogleDriveFileSystem(
         private val http: DriveHttp,
         private val resolver: DrivePathResolver,
         private val clock: Clock,
-    ) : OutputStream() {
+    ) : OutputStream(), AbortableOutputStream {
 
         private var buffer: ByteArray? = ByteArray(INITIAL_UPLOAD_BUFFER_BYTES)
         private var bufferedCount: Int = 0
@@ -868,7 +869,7 @@ class GoogleDriveFileSystem(
         private var closed: Boolean = false
         private var aborted: Boolean = false
 
-        fun abortWithoutCommit() {
+        override fun abortWithoutCommit() {
             aborted = true
             closed = true
             buffer = null

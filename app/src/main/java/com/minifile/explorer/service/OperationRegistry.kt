@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICloudPcsService
 import com.minifile.explorer.core.model.OperationKind
 import com.minifile.explorer.core.model.OperationProgress
 import com.minifile.explorer.core.ops.ProgressSink
@@ -35,6 +36,8 @@ data class OperationCompletionEvent(
     val cancelled: Boolean = false,
     val error: String? = null,
     val reauthGDriveServerId: String? = null,
+    val reauthICloudServerId: String? = null,
+    val pcsICloudRequest: Pair<String, ICloudPcsService>? = null,
 )
 
 data class OperationRunOutcome(
@@ -44,6 +47,8 @@ data class OperationRunOutcome(
     val unsafeSkipped: Int = 0,
     val errorSummary: String? = null,
     val reauthGDriveServerId: String? = null,
+    val reauthICloudServerId: String? = null,
+    val pcsICloudRequest: Pair<String, ICloudPcsService>? = null,
 )
 
 class OperationRegistry {
@@ -139,6 +144,8 @@ class OperationRegistry {
                         cancelled = cancelled,
                         error = outcome.errorSummary,
                         reauthGDriveServerId = outcome.reauthGDriveServerId,
+                        reauthICloudServerId = outcome.reauthICloudServerId,
+                        pcsICloudRequest = outcome.pcsICloudRequest,
                     ),
                 )
             } catch (_: CancellationException) {

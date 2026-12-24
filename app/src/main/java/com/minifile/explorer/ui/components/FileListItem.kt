@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.dp
 import com.minifile.explorer.BuildConfig
 import com.minifile.explorer.core.i18n.AppStrings
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICloudFileSystem
 import com.minifile.explorer.core.vfs.VfsNode
+import com.minifile.explorer.core.vfs.VfsPath
 import com.minifile.explorer.data.SafFileSystem
 import com.minifile.explorer.ui.i18n.LocalAppStrings
 import com.minifile.explorer.ui.util.UiFormatters
@@ -85,6 +87,7 @@ fun FileListRow(
     isCutPending: Boolean,
     showThumbnails: Boolean,
     safFs: SafFileSystem,
+    icloudFs: ICloudFileSystem? = null,
     subtitleOverride: String? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -99,7 +102,7 @@ fun FileListRow(
 
     LaunchedEffect(node.path, node.lastModified, showThumbnails) {
         if (showThumbnails && BuildConfig.THUMBNAILS && UiFormatters.isImageOrVideo(node)) {
-            thumbnail = UiFormatters.loadThumbnail(context, safFs, node, 112)
+            thumbnail = UiFormatters.loadThumbnail(context, safFs, node, 112, icloudFs)
         }
     }
 
@@ -199,7 +202,8 @@ fun FileListRow(
                             .size(18.dp),
                     )
                 }
-                if (!node.canWrite) {
+                val suppressPhotosLock = node.path is VfsPath.ICloud && ICloudFileSystem.isPhotosPath(node.path)
+                if (!node.canWrite && !suppressPhotosLock) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = s[Str.READ_ONLY],
@@ -248,6 +252,7 @@ fun FileGridCell(
     isCutPending: Boolean,
     showThumbnails: Boolean,
     safFs: SafFileSystem,
+    icloudFs: ICloudFileSystem? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAction: (RowAction) -> Unit,
@@ -260,7 +265,7 @@ fun FileGridCell(
 
     LaunchedEffect(node.path, node.lastModified, showThumbnails) {
         if (showThumbnails && BuildConfig.THUMBNAILS && UiFormatters.isImageOrVideo(node)) {
-            thumbnail = UiFormatters.loadThumbnail(context, safFs, node, 160)
+            thumbnail = UiFormatters.loadThumbnail(context, safFs, node, 160, icloudFs)
         }
     }
 
@@ -384,7 +389,8 @@ fun FileGridCell(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    if (!node.canWrite) {
+                    val suppressPhotosLock = node.path is VfsPath.ICloud && ICloudFileSystem.isPhotosPath(node.path)
+                    if (!node.canWrite && !suppressPhotosLock) {
                         Icon(
                             imageVector = Icons.Filled.Lock,
                             contentDescription = s[Str.READ_ONLY],
@@ -448,30 +454,36 @@ private fun NodeContextMenu(
             )
             HorizontalDivider()
         }
-        DropdownMenuItem(
-            text = { Text(s[Str.RENAME]) },
-            onClick = { onAction(RowAction.RENAME) },
-        )
+        if (node.canWrite) {
+            DropdownMenuItem(
+                text = { Text(s[Str.RENAME]) },
+                onClick = { onAction(RowAction.RENAME) },
+            )
+        }
         DropdownMenuItem(
             text = { Text(s[Str.COPY]) },
             onClick = { onAction(RowAction.COPY) },
         )
-        DropdownMenuItem(
-            text = { Text(s[Str.CUT]) },
-            onClick = { onAction(RowAction.CUT) },
-        )
+        if (node.canWrite) {
+            DropdownMenuItem(
+                text = { Text(s[Str.CUT]) },
+                onClick = { onAction(RowAction.CUT) },
+            )
+        }
         DropdownMenuItem(
             text = { Text(s[Str.COPY_TO]) },
             onClick = { onAction(RowAction.COPY_TO_FAVORITE) },
         )
-        DropdownMenuItem(
-            text = { Text(s[Str.MOVE_TO]) },
-            onClick = { onAction(RowAction.MOVE_TO_FAVORITE) },
-        )
-        DropdownMenuItem(
-            text = { Text(s[Str.COMPRESS_TO_ZIP]) },
-            onClick = { onAction(RowAction.COMPRESS_ZIP) },
-        )
+        if (node.canWrite) {
+            DropdownMenuItem(
+                text = { Text(s[Str.MOVE_TO]) },
+                onClick = { onAction(RowAction.MOVE_TO_FAVORITE) },
+            )
+            DropdownMenuItem(
+                text = { Text(s[Str.COMPRESS_TO_ZIP]) },
+                onClick = { onAction(RowAction.COMPRESS_ZIP) },
+            )
+        }
         DropdownMenuItem(
             text = { Text(s[Str.SEND_TO_DEVICE]) },
             onClick = { onAction(RowAction.SEND_TO_DEVICE) },
@@ -481,7 +493,7 @@ private fun NodeContextMenu(
             text = { Text(if (isFavorite) s[Str.REMOVE_FROM_FAVORITES] else s[Str.ADD_TO_FAVORITES]) },
             onClick = { onAction(RowAction.TOGGLE_FAVORITE) },
         )
-        if (node.isDirectory) {
+        if (node.isDirectory && node.canWrite) {
             DropdownMenuItem(
                 text = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -500,10 +512,12 @@ private fun NodeContextMenu(
             text = { Text(s[Str.PROPERTIES]) },
             onClick = { onAction(RowAction.PROPERTIES) },
         )
-        DropdownMenuItem(
-            text = { Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error) },
-            onClick = { onAction(RowAction.DELETE) },
-        )
+        if (node.canWrite) {
+            DropdownMenuItem(
+                text = { Text(s[Str.DELETE], color = MaterialTheme.colorScheme.error) },
+                onClick = { onAction(RowAction.DELETE) },
+            )
+        }
     }
 }
 

@@ -1,12 +1,17 @@
 package com.minifile.explorer.core.share
 
 import com.minifile.explorer.core.gdrive.GDriveAuthException
+import com.minifile.explorer.core.icloud.ICloudAuthErrorKind
+import com.minifile.explorer.core.icloud.ICloudAuthException
+import com.minifile.explorer.core.icloud.ICloudErrorMapper
+import com.minifile.explorer.core.icloud.ICloudPcsService
 import com.minifile.explorer.core.model.MediaScanNotifier
 import com.minifile.explorer.core.peer.PeerConflictPolicy
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
@@ -46,6 +51,8 @@ data class ShareImportResult(
     val failed: List<Pair<String, String>>,
     val cancelled: Boolean,
     val reauthGDriveServerId: String? = null,
+    val reauthICloudServerId: String? = null,
+    val pcsICloudRequest: Pair<String, ICloudPcsService>? = null,
 )
 
 /**
@@ -88,8 +95,14 @@ class ShareImportEngine(
         val resolvedDir = try {
             ensureDestinationDirectory(destinationDir)
         } catch (e: Exception) {
-            val msg = e.message ?: "Destination folder is unavailable"
+            val msg = if (destinationDir is VfsPath.ICloud) {
+                ICloudErrorMapper.userMessage(e)
+            } else {
+                e.message ?: "Destination folder is unavailable"
+            }
             val reauthId = extractReauthServerId(e, destinationDir)
+            val icloudReauthId = extractICloudReauthServerId(e, destinationDir)
+            val icloudPcs = extractICloudPcsRequest(e, destinationDir)
             return ShareImportResult(
                 destinationDir = destinationDir,
                 saved = emptyList(),
@@ -97,16 +110,24 @@ class ShareImportEngine(
                 failed = sources.map { it.desiredName to msg },
                 cancelled = false,
                 reauthGDriveServerId = reauthId,
+                reauthICloudServerId = icloudReauthId,
+                pcsICloudRequest = icloudPcs,
             )
         }
 
         val fatSafe = resolvedDir is VfsPath.Saf
-        val caseInsensitive = resolvedDir is VfsPath.Saf
+        val caseInsensitive = resolvedDir is VfsPath.Saf || resolvedDir is VfsPath.ICloud
         val existingChildren = try {
             fs.list(resolvedDir, includeHidden = true)
         } catch (e: Exception) {
-            val msg = e.message ?: "Cannot read destination folder"
+            val msg = if (resolvedDir is VfsPath.ICloud) {
+                ICloudErrorMapper.userMessage(e)
+            } else {
+                e.message ?: "Cannot read destination folder"
+            }
             val reauthId = extractReauthServerId(e, resolvedDir)
+            val icloudReauthId = extractICloudReauthServerId(e, resolvedDir)
+            val icloudPcs = extractICloudPcsRequest(e, resolvedDir)
             return ShareImportResult(
                 destinationDir = resolvedDir,
                 saved = emptyList(),
@@ -114,6 +135,8 @@ class ShareImportEngine(
                 failed = sources.map { it.desiredName to msg },
                 cancelled = false,
                 reauthGDriveServerId = reauthId,
+                reauthICloudServerId = icloudReauthId,
+                pcsICloudRequest = icloudPcs,
             )
         }
 
@@ -134,6 +157,8 @@ class ShareImportEngine(
         val skipped = ArrayList<String>()
         val failed = ArrayList<Pair<String, String>>()
         var reauthGDriveServerId: String? = null
+        var reauthICloudServerId: String? = null
+        var pcsICloudRequest: Pair<String, ICloudPcsService>? = null
         val buffer = ByteArray(CHUNK_SIZE_BYTES)
         var totalBytesDone = 0L
         var lastProgressEmitNs = 0L
@@ -198,6 +223,7 @@ class ShareImportEngine(
 
             var stagingPath: VfsPath? = null
             var stagingName: String? = null
+            var uploadCommitted = false
             var completed = false
             var keepStagingOnFailure = false
             var fileBytesWritten = 0L
@@ -230,7 +256,10 @@ class ShareImportEngine(
                     val created = fs.createFile(resolvedDir, writeName, effectiveMime)
                     stagingPath = created
 
-                    fs.openOutput(created, append = false).use { output ->
+                    var uploadAborted = false
+                    fs.openOutput(created, append = false).useAbortable(
+                        shouldAbort = { isCancelled().also { uploadAborted = it } },
+                    ) { output ->
                         while (true) {
                             if (isCancelled()) {
                                 break
@@ -247,6 +276,9 @@ class ShareImportEngine(
                         if (!isCancelled()) {
                             output.flush()
                         }
+                    }
+                    if (!uploadAborted) {
+                        uploadCommitted = true
                     }
                 }
 
@@ -308,10 +340,26 @@ class ShareImportEngine(
                 if (reauthGDriveServerId == null) {
                     reauthGDriveServerId = extractReauthServerId(e, resolvedDir)
                 }
-                failed.add(targetName to (e.message ?: e::class.java.simpleName))
+                if (reauthICloudServerId == null) {
+                    reauthICloudServerId = extractICloudReauthServerId(e, resolvedDir)
+                }
+                if (pcsICloudRequest == null) {
+                    pcsICloudRequest = extractICloudPcsRequest(e, resolvedDir)
+                }
+                val errMsg = if (resolvedDir is VfsPath.ICloud) {
+                    ICloudErrorMapper.userMessage(e)
+                } else {
+                    e.message ?: e::class.java.simpleName
+                }
+                failed.add(targetName to errMsg)
             } finally {
                 if (!completed && !keepStagingOnFailure && stagingPath != null) {
-                    runCatching { fs.delete(stagingPath!!) }
+                    val target = stagingPath!!
+                    if (target is VfsPath.ICloud && !uploadCommitted) {
+                        runCatching { fs.discardPendingCreate(target) }
+                    } else {
+                        runCatching { fs.delete(target) }
+                    }
                 }
             }
         }
@@ -323,6 +371,8 @@ class ShareImportEngine(
             failed = failed,
             cancelled = isCancelled(),
             reauthGDriveServerId = reauthGDriveServerId,
+            reauthICloudServerId = reauthICloudServerId,
+            pcsICloudRequest = pcsICloudRequest,
         )
     }
 
@@ -332,6 +382,30 @@ class ShareImportEngine(
         while (cur != null) {
             if (cur is GDriveAuthException && cur.needsInteraction) {
                 return dest.serverId
+            }
+            cur = cur.cause
+        }
+        return null
+    }
+
+    private fun extractICloudReauthServerId(e: Throwable, dest: VfsPath): String? {
+        if (dest !is VfsPath.ICloud) return null
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is ICloudAuthException && cur.kind == ICloudAuthErrorKind.REAUTH_REQUIRED) {
+                return dest.serverId
+            }
+            cur = cur.cause
+        }
+        return null
+    }
+
+    private fun extractICloudPcsRequest(e: Throwable, dest: VfsPath): Pair<String, ICloudPcsService>? {
+        if (dest !is VfsPath.ICloud) return null
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is ICloudAuthException && cur.kind == ICloudAuthErrorKind.PCS_REQUIRED) {
+                return dest.serverId to (cur.pcsService ?: ICloudPcsService.DRIVE)
             }
             cur = cur.cause
         }

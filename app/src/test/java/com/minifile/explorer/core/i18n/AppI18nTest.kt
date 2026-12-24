@@ -112,7 +112,7 @@ class AppI18nTest {
         // while allowing pure uppercase technical acronyms (SAF, JSON, NAS, PC, FTP, HTTP, ZIP, QR).
         val bilingualDotOrSlash = Regex("""(?:[A-Z][a-z]{2,}|[a-z]{3,})\s+[·/]\s+[\u3040-\u30FF\u4E00-\u9FFF]|[\u3040-\u30FF\u4E00-\u9FFF]\s+[·/]\s+(?:[A-Z][a-z]{2,}|[a-z]{3,})""")
         val allowedNativeLanguageNames = setOf(Str.LANGUAGE_ZH, Str.LANGUAGE_JA)
-        val brandNames = listOf("Google Drive", "Bluetooth", "Android", "iPhone", "Files", "Wi-Fi", "Google")
+        val brandNames = listOf("Google Drive", "iCloud Drive", "iCloud", "Apple ID", "Apple", "Bluetooth", "Android", "iPhone", "Files", "Wi-Fi", "Google")
 
         val en = AppI18n.stringsFor(ResolvedLanguage.EN)
         for (key in Str.entries) {

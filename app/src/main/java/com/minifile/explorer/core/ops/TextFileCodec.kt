@@ -2,6 +2,7 @@ package com.minifile.explorer.core.ops
 
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -166,7 +167,7 @@ object TextFileCodec {
                 }
             }
         } else {
-            fs.openOutput(path, append = false).use { out ->
+            fs.openOutput(path, append = false).useAbortable { out ->
                 out.write(payload)
                 out.flush()
             }

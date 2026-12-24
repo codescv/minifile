@@ -97,10 +97,16 @@ import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsPath
 import com.minifile.explorer.core.vfs.Volume
 import com.minifile.explorer.core.vfs.VolumeKind
+import com.minifile.explorer.core.icloud.ICloudRegion
+import com.minifile.explorer.core.icloud.ICloudServerBookmark
+import com.minifile.explorer.core.icloud.TrustedPhoneNumber
 import com.minifile.explorer.data.gallery.GalleryThumbnailCache
 import com.minifile.explorer.data.gdrive.AndroidAccountTokenProvider
 import com.minifile.explorer.data.gdrive.GDriveSignInState
+import com.minifile.explorer.data.icloud.ICloudSignInState
 import com.minifile.explorer.ui.components.ClipboardBar
+import com.minifile.explorer.ui.components.EditICloudServerDialog
+import com.minifile.explorer.ui.components.ICloudServerForm
 import com.minifile.explorer.ui.components.RecentMediaStrip
 import com.minifile.explorer.ui.i18n.LocalAppStrings
 import com.minifile.explorer.ui.util.UiFormatters
@@ -112,6 +118,11 @@ const val MINIFILE_SIGNING_SHA1 =
 private sealed interface ServerRowModel {
     val key: String
     val createdAt: Long
+
+    data class ICloudItem(val bookmark: ICloudServerBookmark) : ServerRowModel {
+        override val key: String get() = "icloud:${bookmark.id}"
+        override val createdAt: Long get() = bookmark.createdAt
+    }
 
     data class GDriveItem(val bookmark: GDriveServerBookmark) : ServerRowModel {
         override val key: String get() = "gdrive:${bookmark.id}"
@@ -132,6 +143,8 @@ fun StorageHomeScreen(
     ftpServers: List<FtpServerBookmark> = emptyList(),
     gdriveServers: List<GDriveServerBookmark> = emptyList(),
     gdriveSignInState: GDriveSignInState = GDriveSignInState.Idle,
+    icloudServers: List<ICloudServerBookmark> = emptyList(),
+    icloudSignInState: ICloudSignInState = ICloudSignInState.Idle,
     defaultGDriveClientId: String = "",
     defaultGDriveClientSecret: String = "",
     hasAllFilesAccess: Boolean,
@@ -175,6 +188,22 @@ fun StorageHomeScreen(
     ) -> Unit = { _, _, _, _, _, _ -> },
     onCancelGDriveSignIn: () -> Unit = {},
     onGDriveSignedInSuccess: (GDriveServerBookmark, Boolean) -> Unit = { _, _ -> },
+    onOpenICloudServer: (ICloudServerBookmark) -> Unit = {},
+    onUpdateICloudServer: (ICloudServerBookmark) -> Unit = {},
+    onRemoveICloudServer: (String) -> Unit = {},
+    onStartICloudSignIn: (
+        appleId: String,
+        password: CharArray,
+        displayName: String,
+        region: ICloudRegion,
+        existing: ICloudServerBookmark?,
+    ) -> Unit = { _, _, _, _, _ -> },
+    onSubmitICloud2FACode: (String) -> Unit = {},
+    onResendICloudPush: () -> Unit = {},
+    onSwitchICloudToSms: () -> Unit = {},
+    onSelectICloudSmsPhone: (TrustedPhoneNumber) -> Unit = {},
+    onCancelICloudSignIn: () -> Unit = {},
+    onICloudSignedInSuccess: (ICloudServerBookmark, Boolean) -> Unit = { _, _ -> },
     onCopiedMessage: (String) -> Unit = {},
     onOpenQuickPath: (VfsPath, String) -> Unit,
     onOpenFavorite: (Favorite) -> Unit,
@@ -197,8 +226,9 @@ fun StorageHomeScreen(
         it.kind == VolumeKind.PRIMARY || it.kind == VolumeKind.SD_CARD || it.kind == VolumeKind.USB_OTG
     }
 
-    val mergedServers = remember(gdriveServers, ftpServers) {
+    val mergedServers = remember(icloudServers, gdriveServers, ftpServers) {
         buildList {
+            icloudServers.forEach { add(ServerRowModel.ICloudItem(it)) }
             gdriveServers.forEach { add(ServerRowModel.GDriveItem(it)) }
             ftpServers.forEach { add(ServerRowModel.FtpItem(it)) }
         }.sortedBy { it.createdAt }
@@ -207,6 +237,7 @@ fun StorageHomeScreen(
     var showAddServerDialog by remember { mutableStateOf(false) }
     var editingFtpServer by remember { mutableStateOf<FtpServerBookmark?>(null) }
     var editingGDriveServer by remember { mutableStateOf<GDriveServerBookmark?>(null) }
+    var editingICloudServer by remember { mutableStateOf<ICloudServerBookmark?>(null) }
     var renamingFavorite by remember { mutableStateOf<Favorite?>(null) }
 
     val hasGoogleAuth = remember(context) {
@@ -219,6 +250,15 @@ fun StorageHomeScreen(
             showAddServerDialog = false
             editingGDriveServer = null
             onGDriveSignedInSuccess(success.bookmark, success.isReauth)
+        }
+    }
+
+    LaunchedEffect(icloudSignInState) {
+        val success = icloudSignInState as? ICloudSignInState.Success ?: return@LaunchedEffect
+        if (showAddServerDialog || editingICloudServer != null) {
+            showAddServerDialog = false
+            editingICloudServer = null
+            onICloudSignedInSuccess(success.bookmark, success.isReauth)
         }
     }
 
@@ -357,6 +397,7 @@ fun StorageHomeScreen(
                     TextButton(
                         onClick = {
                             onCancelGDriveSignIn()
+                            onCancelICloudSignIn()
                             showAddServerDialog = true
                         },
                     ) {
@@ -374,6 +415,7 @@ fun StorageHomeScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     onCancelGDriveSignIn()
+                                    onCancelICloudSignIn()
                                     showAddServerDialog = true
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -397,6 +439,22 @@ fun StorageHomeScreen(
                                     HorizontalDivider()
                                 }
                                 when (rowModel) {
+                                    is ServerRowModel.ICloudItem -> {
+                                        val srv = rowModel.bookmark
+                                        val badge = if (srv.isChinaMainland) " · CN" else ""
+                                        ServerRow(
+                                            icon = Icons.Filled.Cloud,
+                                            title = srv.name,
+                                            subtitle = "${srv.displayUrl}$badge",
+                                            onClick = { onOpenICloudServer(srv) },
+                                            onEdit = {
+                                                onCancelICloudSignIn()
+                                                editingICloudServer = srv
+                                            },
+                                            onRemove = { onRemoveICloudServer(srv.id) },
+                                        )
+                                    }
+
                                     is ServerRowModel.GDriveItem -> {
                                         val srv = rowModel.bookmark
                                         ServerRow(
@@ -543,6 +601,7 @@ fun StorageHomeScreen(
         AddServerDialog(
             hasGoogleAccountAuthenticator = hasGoogleAuth,
             signInState = gdriveSignInState,
+            icloudSignInState = icloudSignInState,
             defaultGDriveClientId = defaultGDriveClientId,
             defaultGDriveClientSecret = defaultGDriveClientSecret,
             onSaveFtp = { name, host, port, anon, user, pass, path ->
@@ -559,9 +618,18 @@ fun StorageHomeScreen(
                 onSubmitGDrivePastedToken(raw, cid, csec, dispName, startFolder, null)
             },
             onCancelGDriveSignIn = onCancelGDriveSignIn,
+            onStartICloudSignIn = { appleId, password, dispName, region ->
+                onStartICloudSignIn(appleId, password, dispName, region, null)
+            },
+            onSubmitICloud2FACode = onSubmitICloud2FACode,
+            onResendICloudPush = onResendICloudPush,
+            onSwitchICloudToSms = onSwitchICloudToSms,
+            onSelectICloudSmsPhone = onSelectICloudSmsPhone,
+            onCancelICloudSignIn = onCancelICloudSignIn,
             onCopiedMessage = onCopiedMessage,
             onDismiss = {
                 onCancelGDriveSignIn()
+                onCancelICloudSignIn()
                 showAddServerDialog = false
             },
         )
@@ -622,6 +690,35 @@ fun StorageHomeScreen(
             },
         )
     }
+
+    editingICloudServer?.let { target ->
+        EditICloudServerDialog(
+            bookmark = target,
+            startInReauthMode = false,
+            signInState = icloudSignInState,
+            onSaveMetadata = { updated ->
+                editingICloudServer = null
+                onUpdateICloudServer(updated)
+            },
+            onRemove = {
+                val id = target.id
+                editingICloudServer = null
+                onRemoveICloudServer(id)
+            },
+            onStartReauth = { appleId, password, dispName, region ->
+                onStartICloudSignIn(appleId, password, dispName, region, target)
+            },
+            onSubmit2FACode = onSubmitICloud2FACode,
+            onResendPush = onResendICloudPush,
+            onSwitchToSms = onSwitchICloudToSms,
+            onSelectSmsPhone = onSelectICloudSmsPhone,
+            onCancelSignIn = onCancelICloudSignIn,
+            onDismiss = {
+                onCancelICloudSignIn()
+                editingICloudServer = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -643,6 +740,7 @@ private fun FavoriteRow(
         is VfsPath.Saf -> p.documentId
         is VfsPath.Ftp -> p.serialize()
         is VfsPath.GDrive -> p.serialize()
+        is VfsPath.ICloud -> p.serialize()
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -688,6 +786,14 @@ private fun FavoriteRow(
                     Icon(
                         Icons.Filled.AddToDrive,
                         contentDescription = "Google Drive",
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                if (favorite.path is VfsPath.ICloud) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Filled.Cloud,
+                        contentDescription = "iCloud",
                         modifier = Modifier.size(15.dp),
                     )
                 }
@@ -828,6 +934,7 @@ private fun ServerRow(
 fun AddServerDialog(
     hasGoogleAccountAuthenticator: Boolean,
     signInState: GDriveSignInState,
+    icloudSignInState: ICloudSignInState = ICloudSignInState.Idle,
     defaultGDriveClientId: String,
     defaultGDriveClientSecret: String,
     onSaveFtp: (
@@ -854,11 +961,22 @@ fun AddServerDialog(
         initialPath: String,
     ) -> Unit,
     onCancelGDriveSignIn: () -> Unit,
+    onStartICloudSignIn: (
+        appleId: String,
+        password: CharArray,
+        displayName: String,
+        region: ICloudRegion,
+    ) -> Unit = { _, _, _, _ -> },
+    onSubmitICloud2FACode: (String) -> Unit = {},
+    onResendICloudPush: () -> Unit = {},
+    onSwitchICloudToSms: () -> Unit = {},
+    onSelectICloudSmsPhone: (TrustedPhoneNumber) -> Unit = {},
+    onCancelICloudSignIn: () -> Unit = {},
     onCopiedMessage: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val s = LocalAppStrings.current
-    // 0 = Google Drive (default), 1 = FTP Server
+    // 0 = iCloud, 1 = Google Drive, 2 = FTP Server
     var selectedType by remember { mutableIntStateOf(0) }
     var ftpSaveTrigger by remember { mutableIntStateOf(0) }
 
@@ -875,25 +993,51 @@ fun AddServerDialog(
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = selectedType == 0,
-                        onClick = { selectedType = 0 },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        onClick = {
+                            onCancelGDriveSignIn()
+                            selectedType = 0
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                     ) {
-                        Text("Google Drive")
+                        Text(s[Str.ICLOUD_SERVER], maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SegmentedButton(
                         selected = selectedType == 1,
                         onClick = {
-                            onCancelGDriveSignIn()
+                            onCancelICloudSignIn()
                             selectedType = 1
                         },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                     ) {
-                        Text(s[Str.FTP_SERVER])
+                        Text("Google Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    SegmentedButton(
+                        selected = selectedType == 2,
+                        onClick = {
+                            onCancelGDriveSignIn()
+                            onCancelICloudSignIn()
+                            selectedType = 2
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                    ) {
+                        Text(s[Str.FTP_SERVER], maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
-                if (selectedType == 0) {
-                    GDriveServerForm(
+                when (selectedType) {
+                    0 -> ICloudServerForm(
+                        initialDisplayName = "",
+                        initialAppleId = "",
+                        initialRegion = ICloudRegion.AUTO,
+                        signInState = icloudSignInState,
+                        onSignIn = onStartICloudSignIn,
+                        onSubmit2FACode = onSubmitICloud2FACode,
+                        onResendPush = onResendICloudPush,
+                        onSwitchToSms = onSwitchICloudToSms,
+                        onSelectSmsPhone = onSelectICloudSmsPhone,
+                        onCancelSignIn = onCancelICloudSignIn,
+                    )
+                    1 -> GDriveServerForm(
                         initialDisplayName = "",
                         initialStartFolder = "/",
                         hasGoogleAccountAuthenticator = hasGoogleAccountAuthenticator,
@@ -906,8 +1050,7 @@ fun AddServerDialog(
                         onCancelSignIn = onCancelGDriveSignIn,
                         onCopiedMessage = onCopiedMessage,
                     )
-                } else {
-                    FtpServerForm(
+                    else -> FtpServerForm(
                         existing = null,
                         saveTrigger = ftpSaveTrigger,
                         onValidatedSave = onSaveFtp,
@@ -916,7 +1059,7 @@ fun AddServerDialog(
             }
         },
         confirmButton = {
-            if (selectedType == 1) {
+            if (selectedType == 2) {
                 Button(onClick = { ftpSaveTrigger++ }) {
                     Text(s[Str.SAVE])
                 }

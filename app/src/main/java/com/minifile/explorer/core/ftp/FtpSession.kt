@@ -3,6 +3,7 @@ package com.minifile.explorer.core.ftp
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.LocalFileSystem
 import com.minifile.explorer.core.vfs.VfsPath
+import com.minifile.explorer.core.vfs.useAbortable
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
@@ -496,7 +497,7 @@ internal class FtpSession(
                         else -> fs.openOutput(targetFile, append = false)
                     }
 
-                    outStream.use { fileOut ->
+                    outStream.useAbortable { fileOut ->
                         withDataConnection(reply, "150 Opening BINARY mode data connection for ${resolved.name}", readFromPeer = { peerIn ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {

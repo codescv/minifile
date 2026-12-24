@@ -17,12 +17,15 @@ import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import com.minifile.explorer.core.gallery.MediaItem
 import com.minifile.explorer.core.gallery.MediaKind
+import com.minifile.explorer.core.icloud.ICloudFileSystem
 import com.minifile.explorer.core.vfs.VfsPath
 import com.minifile.explorer.data.SafFileSystem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -41,6 +44,7 @@ import kotlin.coroutines.resume
 class GalleryThumbnailCache(
     context: Context,
     private val safFs: SafFileSystem,
+    private val icloudFs: ICloudFileSystem? = null,
 ) : ComponentCallbacks2 {
 
     private val appContext = context.applicationContext
@@ -74,7 +78,7 @@ class GalleryThumbnailCache(
         return withContext(decodeDispatcher) {
             memoryCache.get(key)?.let { return@withContext it }
 
-            val useOwnDiskCache = item.storeId <= 0L || item.path is VfsPath.Saf
+            val useOwnDiskCache = item.storeId <= 0L || item.path is VfsPath.Saf || item.path is VfsPath.ICloud
             if (useOwnDiskCache) {
                 readFromDisk(key)?.let { diskBmp ->
                     memoryCache.put(key, diskBmp)
@@ -144,6 +148,26 @@ class GalleryThumbnailCache(
                                     ExifInterface.ORIENTATION_NORMAL,
                                 )
                             }
+                        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+                        applyExifOrientation(raw, orientation)
+                    }
+
+                    is VfsPath.ICloud -> {
+                        val bytes = icloudFs?.fetchPreviewBytes(p, maxSidePx) ?: return@runCatching null
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        val sample = computeViewerInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+                        val orientation = runCatching {
+                            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION,
+                                ExifInterface.ORIENTATION_NORMAL,
+                            )
                         }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
                         applyExifOrientation(raw, orientation)
                     }
@@ -232,6 +256,19 @@ class GalleryThumbnailCache(
                         BitmapFactory.decodeStream(it, null, opts)
                     }
                 }
+            }
+
+            is VfsPath.ICloud -> {
+                val bytes = runBlocking { icloudFs?.fetchThumbnailBytes(p, targetPx) } ?: return null
+                if (signal.isCanceled) return null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             }
 
             else -> null

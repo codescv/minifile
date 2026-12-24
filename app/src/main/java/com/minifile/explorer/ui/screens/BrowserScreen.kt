@@ -72,6 +72,8 @@ import com.minifile.explorer.core.gallery.GalleryScope
 import com.minifile.explorer.core.gallery.MediaExtensionRegistry
 import com.minifile.explorer.core.gallery.MediaFilter
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICLOUD_ROOT_DRIVE
+import com.minifile.explorer.core.icloud.ICLOUD_ROOT_PHOTOS
 import com.minifile.explorer.core.model.GDriveServerBookmark
 import com.minifile.explorer.core.model.TransferMode
 import com.minifile.explorer.core.model.ViewMode
@@ -143,6 +145,8 @@ fun BrowserScreen(
     val ftpServers by viewModel.ftpServers.collectAsState()
     val gdriveServers by viewModel.gdriveServers.collectAsState()
     val gdriveSignInState by viewModel.gdriveSignInState.collectAsState()
+    val icloudServers by viewModel.icloudServers.collectAsState()
+    val icloudSignInState by viewModel.icloudSignInState.collectAsState()
     val volumes by viewModel.volumes.collectAsState()
     val clipboard by viewModel.clipboard.collectAsState()
 
@@ -184,6 +188,8 @@ fun BrowserScreen(
             ftpServers = ftpServers,
             gdriveServers = gdriveServers,
             gdriveSignInState = gdriveSignInState,
+            icloudServers = icloudServers,
+            icloudSignInState = icloudSignInState,
             defaultGDriveClientId = settings.gdriveLastClientId,
             defaultGDriveClientSecret = settings.gdriveLastClientSecret,
             hasAllFilesAccess = AndroidVolumeProvider.hasAllFilesAccess(context),
@@ -220,6 +226,27 @@ fun BrowserScreen(
                 } else {
                     viewModel.emitSimpleMessage(s.format(Str.ADDED_GDRIVE_MSG, bookmark.name))
                     viewModel.openGDriveServer(bookmark)
+                }
+            },
+            onOpenICloudServer = { viewModel.openICloudServer(it) },
+            onUpdateICloudServer = { viewModel.updateICloudServer(it) },
+            onRemoveICloudServer = { viewModel.removeICloudServer(it) },
+            onStartICloudSignIn = { appleId, password, dispName, region, existing ->
+                viewModel.startICloudSignIn(appleId, password, dispName, region, existing)
+            },
+            onSubmitICloud2FACode = { viewModel.submitICloud2FACode(it) },
+            onResendICloudPush = { viewModel.resendICloudPush() },
+            onSwitchICloudToSms = { viewModel.switchICloudToSms() },
+            onSelectICloudSmsPhone = { viewModel.selectICloudSmsPhone(it) },
+            onCancelICloudSignIn = { viewModel.cancelICloudSignIn() },
+            onICloudSignedInSuccess = { bookmark, isReauth ->
+                viewModel.resetICloudSignIn()
+                if (isReauth) {
+                    viewModel.emitSimpleMessage(s.format(Str.SIGNED_IN_ICLOUD, bookmark.name))
+                    viewModel.reloadCurrentDirectory(silent = false)
+                } else {
+                    viewModel.emitSimpleMessage(s.format(Str.ADDED_ICLOUD_MSG, bookmark.name))
+                    viewModel.openICloudServer(bookmark)
                 }
             },
             onCopiedMessage = { viewModel.emitSimpleMessage(it) },
@@ -359,6 +386,13 @@ fun BrowserScreen(
     val canWriteHere = curDir != null && browser.currentDirNode?.canWrite != false
 
     fun gallerySelectedNodes(): List<VfsNode> = viewModel.galleryController.selectedItems().map { item ->
+        val writable = when (val p = item.path) {
+            is VfsPath.ICloud -> {
+                val norm = PathUtils.normalizeLocalPath(p.remotePath)
+                norm.startsWith("/$ICLOUD_ROOT_DRIVE/")
+            }
+            else -> true
+        }
         VfsNode(
             path = item.path,
             name = item.name,
@@ -366,6 +400,7 @@ fun BrowserScreen(
             size = item.sizeBytes,
             lastModified = item.modifiedMs,
             mimeType = item.mime,
+            canWrite = writable,
         )
     }
 
@@ -711,20 +746,22 @@ fun BrowserScreen(
                                             },
                                         )
                                         HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text(s[Str.NEW_FOLDER]) },
-                                            onClick = {
-                                                overflowExpanded = false
-                                                showCreateFolderDialog = true
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(s[Str.NEW_FILE]) },
-                                            onClick = {
-                                                overflowExpanded = false
-                                                showCreateFileDialog = true
-                                            },
-                                        )
+                                        if (canWriteHere) {
+                                            DropdownMenuItem(
+                                                text = { Text(s[Str.NEW_FOLDER]) },
+                                                onClick = {
+                                                    overflowExpanded = false
+                                                    showCreateFolderDialog = true
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(s[Str.NEW_FILE]) },
+                                                onClick = {
+                                                    overflowExpanded = false
+                                                    showCreateFileDialog = true
+                                                },
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Text(if (isCurrentDirFavorite) s[Str.REMOVE_FROM_FAVORITES] else s[Str.ADD_TO_FAVORITES])
@@ -738,13 +775,15 @@ fun BrowserScreen(
                                                 }
                                             },
                                         )
-                                        DropdownMenuItem(
-                                            text = { Text(s[Str.HIDE_FROM_GALLERY_NOMEDIA]) },
-                                            onClick = {
-                                                overflowExpanded = false
-                                                viewModel.toggleNomedia(curDir)
-                                            },
-                                        )
+                                        if (canWriteHere) {
+                                            DropdownMenuItem(
+                                                text = { Text(s[Str.HIDE_FROM_GALLERY_NOMEDIA]) },
+                                                onClick = {
+                                                    overflowExpanded = false
+                                                    viewModel.toggleNomedia(curDir)
+                                                },
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = { Text(s[Str.PROPERTIES]) },
                                             onClick = {
@@ -768,7 +807,7 @@ fun BrowserScreen(
             }
         },
         floatingActionButton = {
-            if (!isGalleryMode && !browser.isSelectionMode && canWriteHere && !browser.permissionRequired && curDir != null) {
+            if (!isGalleryMode && !browser.isSelectionMode && canWriteHere && !browser.permissionRequired) {
                 Box {
                     FloatingActionButton(
                         onClick = { fabMenuExpanded = true },
@@ -955,10 +994,24 @@ fun BrowserScreen(
                 }
 
                 clipboard != null -> {
+                    val disabledPasteReason = when {
+                        curDir == null -> s[Str.OPEN_FOLDER_TO_PASTE]
+                        !canWriteHere && curDir is VfsPath.ICloud -> {
+                            val norm = PathUtils.normalizeLocalPath(curDir.remotePath)
+                            when {
+                                norm == "/" -> s[Str.ICLOUD_ROOT_READ_ONLY]
+                                norm == "/$ICLOUD_ROOT_PHOTOS" ||
+                                    norm.startsWith("/$ICLOUD_ROOT_PHOTOS/") -> s[Str.ICLOUD_PHOTOS_READ_ONLY]
+                                else -> s[Str.READ_ONLY_FOLDER]
+                            }
+                        }
+                        !canWriteHere -> s[Str.READ_ONLY_FOLDER]
+                        else -> null
+                    }
                     ClipboardBar(
                         clipboard = clipboard!!,
-                        canPasteHere = canWriteHere && curDir != null,
-                        disabledPasteReason = if (curDir == null) s[Str.OPEN_FOLDER_TO_PASTE] else if (!canWriteHere) s[Str.READ_ONLY_FOLDER] else null,
+                        canPasteHere = canWriteHere,
+                        disabledPasteReason = disabledPasteReason,
                         onPasteHere = { curDir?.let { viewModel.pasteClipboardInto(context, it) } },
                         onPickFavorite = {
                             favoritePickerRequest = FavoriteTransferRequest(
@@ -991,6 +1044,7 @@ fun BrowserScreen(
                             is VfsPath.Saf -> target.documentId
                             is VfsPath.Ftp -> target.serialize()
                             is VfsPath.GDrive -> target.serialize()
+                            is VfsPath.ICloud -> target.serialize()
                         }
                         UiFormatters.copyToSystemClipboard(context, s[Str.PATH], raw)
                         viewModel.emitSimpleMessage(s.format(Str.COPIED_PATH, raw))
@@ -1126,6 +1180,7 @@ fun BrowserScreen(
                                     isCutPending = hit.node.path in cutSet,
                                     showThumbnails = settings.showThumbnails,
                                     safFs = viewModel.container.safFileSystem,
+                                    icloudFs = viewModel.container.icloudFileSystem,
                                     subtitleOverride = "${hit.relativePath} · ${UiFormatters.formatSize(context, hit.node.size)}",
                                     onClick = { handleNodeTap(hit.node) },
                                     onLongClick = { viewModel.toggleSelection(hit.node.path, rangeSelect = true) },
@@ -1138,14 +1193,31 @@ fun BrowserScreen(
                 }
 
                 browser.visibleEntries.isEmpty() -> {
-                    EmptyFolderView(
-                        title = if (browser.searchQuery.isNotEmpty()) s[Str.NO_MATCHING_ITEMS] else s[Str.NOTHING_HERE_YET],
-                        subtitle = if (browser.searchQuery.isNotEmpty()) {
-                            s[Str.CLEAR_FILTER_OR_SUBFOLDERS]
-                        } else {
-                            s[Str.TAP_PLUS_TO_CREATE]
-                        },
-                    )
+                    val softNotice = browser.softNoticeMessage
+                    if (browser.searchQuery.isEmpty() && softNotice != null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                        ) {
+                            Text(softNotice, style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedButton(onClick = { viewModel.reloadCurrentDirectory(silent = false) }) {
+                                Text(s[Str.RETRY])
+                            }
+                        }
+                    } else {
+                        EmptyFolderView(
+                            title = if (browser.searchQuery.isNotEmpty()) s[Str.NO_MATCHING_ITEMS] else s[Str.NOTHING_HERE_YET],
+                            subtitle = when {
+                                browser.searchQuery.isNotEmpty() -> s[Str.CLEAR_FILTER_OR_SUBFOLDERS]
+                                canWriteHere -> s[Str.TAP_PLUS_TO_CREATE]
+                                else -> ""
+                            },
+                        )
+                    }
                 }
 
                 settings.viewMode == ViewMode.GRID -> {
@@ -1164,6 +1236,7 @@ fun BrowserScreen(
                                 isCutPending = node.path in cutSet,
                                 showThumbnails = settings.showThumbnails,
                                 safFs = viewModel.container.safFileSystem,
+                                icloudFs = viewModel.container.icloudFileSystem,
                                 onClick = { handleNodeTap(node) },
                                 onLongClick = { viewModel.toggleSelection(node.path, rangeSelect = browser.isSelectionMode) },
                                 onAction = { handleRowAction(node, it) },
@@ -1186,6 +1259,7 @@ fun BrowserScreen(
                                 isCutPending = node.path in cutSet,
                                 showThumbnails = settings.showThumbnails,
                                 safFs = viewModel.container.safFileSystem,
+                                icloudFs = viewModel.container.icloudFileSystem,
                                 onClick = { handleNodeTap(node) },
                                 onLongClick = { viewModel.toggleSelection(node.path, rangeSelect = browser.isSelectionMode) },
                                 onToggleSelect = { viewModel.toggleSelection(node.path) },

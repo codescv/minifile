@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.FileProvider
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICloudFileSystem
 import com.minifile.explorer.core.ops.TextFileCodec
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
@@ -136,6 +137,7 @@ object UiFormatters {
         safFs: SafFileSystem,
         node: VfsNode,
         pxSize: Int = 128,
+        icloudFs: ICloudFileSystem? = null,
     ): Bitmap? {
         if (!isImageOrVideo(node)) return null
         val cacheKey = "${node.path.serialize()}@${node.lastModified}@$pxSize"
@@ -165,6 +167,22 @@ object UiFormatters {
                         } else {
                             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
                         }
+                    }
+
+                    is VfsPath.ICloud -> {
+                        val bytes = icloudFs?.fetchThumbnailBytes(p, pxSize) ?: return@runCatching null
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        var sample = 1
+                        while (bounds.outWidth / sample > pxSize * 2 && bounds.outHeight / sample > pxSize * 2) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                     }
 
                     is VfsPath.Ftp, is VfsPath.GDrive -> null
@@ -199,6 +217,13 @@ object UiFormatters {
 
     private fun gdriveCacheFile(context: Context, path: VfsPath.GDrive): File {
         val dir = File(context.cacheDir, "gdrive_cache").apply { mkdirs() }
+        val safeName = path.displayName.replace('/', '_').ifBlank { "file" }
+        val hash = "${path.serverId}:${path.normalizedRemotePath}".hashCode().toUInt().toString(16)
+        return File(dir, "${hash}_$safeName")
+    }
+
+    private fun icloudCacheFile(context: Context, path: VfsPath.ICloud): File {
+        val dir = File(context.cacheDir, "icloud_cache").apply { mkdirs() }
         val safeName = path.displayName.replace('/', '_').ifBlank { "file" }
         val hash = "${path.serverId}:${path.normalizedRemotePath}".hashCode().toUInt().toString(16)
         return File(dir, "${hash}_$safeName")
@@ -242,6 +267,24 @@ object UiFormatters {
                     }
                 } else if (!target.isFile) {
                     throw IllegalArgumentException(AppI18n.current()[Str.GDRIVE_DOWNLOAD_BEFORE_SHARE])
+                }
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    target,
+                )
+            }
+
+            is VfsPath.ICloud -> {
+                val target = icloudCacheFile(context, path)
+                if (fs != null) {
+                    fs.openInput(path).use { ins ->
+                        target.outputStream().use { outs ->
+                            ins.copyTo(outs, bufferSize = 64 * 1024)
+                        }
+                    }
+                } else if (!target.isFile) {
+                    throw IllegalArgumentException(AppI18n.current()[Str.ICLOUD_DOWNLOAD_BEFORE_SHARE])
                 }
                 FileProvider.getUriForFile(
                     context,

@@ -313,6 +313,12 @@ object TimelineBuilder {
             val idx = norm.lastIndexOf('/')
             if (idx <= 0) "/" else norm.substring(0, idx)
         }
+
+        is VfsPath.ICloud -> {
+            val norm = path.normalizedRemotePath
+            val idx = norm.lastIndexOf('/')
+            if (idx <= 0) "/" else norm.substring(0, idx)
+        }
     }
 
     private fun parentVfsPath(path: VfsPath): VfsPath? = when (path) {
@@ -338,6 +344,12 @@ object TimelineBuilder {
             val norm = path.normalizedRemotePath
             val idx = norm.lastIndexOf('/')
             if (idx <= 0) null else VfsPath.GDrive(path.serverId, norm.substring(0, idx))
+        }
+
+        is VfsPath.ICloud -> {
+            val norm = path.normalizedRemotePath
+            val idx = norm.lastIndexOf('/')
+            if (idx <= 0) null else VfsPath.ICloud(path.serverId, norm.substring(0, idx))
         }
     }
 

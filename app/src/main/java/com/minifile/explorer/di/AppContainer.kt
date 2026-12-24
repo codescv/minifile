@@ -9,6 +9,8 @@ import com.minifile.explorer.core.gallery.VfsListingIndexSource
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.gdrive.GoogleDriveFileSystem
 import com.minifile.explorer.core.gdrive.OAuthTokenProvider
+import com.minifile.explorer.core.icloud.ICloudFileSystem
+import com.minifile.explorer.core.icloud.ICloudSecretStore
 import com.minifile.explorer.core.model.Clock
 import com.minifile.explorer.core.model.GDriveAuthMode
 import com.minifile.explorer.core.ops.ChecksumCalculator
@@ -25,9 +27,11 @@ import com.minifile.explorer.data.AndroidVolumeProvider
 import com.minifile.explorer.data.DefaultFavoritesRepository
 import com.minifile.explorer.data.DefaultFtpServersRepository
 import com.minifile.explorer.data.DefaultGDriveServersRepository
+import com.minifile.explorer.data.DefaultICloudServersRepository
 import com.minifile.explorer.data.FavoritesRepository
 import com.minifile.explorer.data.FtpServersRepository
 import com.minifile.explorer.data.GDriveServersRepository
+import com.minifile.explorer.data.ICloudServersRepository
 import com.minifile.explorer.data.LanAddressResolver
 import com.minifile.explorer.data.PersistedTreeStore
 import com.minifile.explorer.data.SafFileSystem
@@ -40,6 +44,9 @@ import com.minifile.explorer.data.gallery.MediaStoreIndexSource
 import com.minifile.explorer.data.gallery.MediaStoreObserver
 import com.minifile.explorer.data.gdrive.AndroidAccountTokenProvider
 import com.minifile.explorer.data.gdrive.GDriveSignInController
+import com.minifile.explorer.data.icloud.AndroidKeyStoreICloudSecretStore
+import com.minifile.explorer.data.icloud.ICloudSignInController
+import java.io.File
 import com.minifile.explorer.data.media.ImageEditorEngine
 import com.minifile.explorer.data.media.LosslessMp4Remuxer
 import com.minifile.explorer.data.media.VideoTranscoder
@@ -72,6 +79,11 @@ class AppContainer(context: Context) {
         clock = Clock.SYSTEM,
     )
     val gdriveServersRepository: GDriveServersRepository = DefaultGDriveServersRepository(
+        store = keyValueStore,
+        clock = Clock.SYSTEM,
+    )
+    val icloudSecretStore: ICloudSecretStore = AndroidKeyStoreICloudSecretStore(appContext)
+    val icloudServersRepository: ICloudServersRepository = DefaultICloudServersRepository(
         store = keyValueStore,
         clock = Clock.SYSTEM,
     )
@@ -119,8 +131,20 @@ class AppContainer(context: Context) {
         driveFileSystem = googleDriveFileSystem,
         clock = Clock.SYSTEM,
     )
+    val icloudFileSystem = ICloudFileSystem(
+        serverLookup = { id -> icloudServersRepository.findById(id) },
+        secretStore = icloudSecretStore,
+        uploadTempDirProvider = { File(appContext.cacheDir, "icloud_upload_tmp") },
+        clock = Clock.SYSTEM,
+    )
+    val icloudSignInController = ICloudSignInController(
+        serversRepository = icloudServersRepository,
+        secretStore = icloudSecretStore,
+        icloudFileSystem = icloudFileSystem,
+        clock = Clock.SYSTEM,
+    )
     val fileSystem = FileSystemRepository(
-        listOf(localFileSystem, safFileSystem, ftpClientFileSystem, googleDriveFileSystem),
+        listOf(localFileSystem, safFileSystem, ftpClientFileSystem, googleDriveFileSystem, icloudFileSystem),
     )
 
     val favoritesRepository: FavoritesRepository = DefaultFavoritesRepository(
@@ -140,7 +164,7 @@ class AppContainer(context: Context) {
     // Gallery / Photos infrastructure
     val mediaStoreIndexSource = MediaStoreIndexSource(appContext)
     val mediaStoreObserver = MediaStoreObserver(appContext)
-    val galleryThumbnailCache = GalleryThumbnailCache(appContext, safFileSystem)
+    val galleryThumbnailCache = GalleryThumbnailCache(appContext, safFileSystem, icloudFileSystem)
     val geoIndexStore = GeoIndexStore(appContext)
     val exifGeoReader = ExifGeoReader(appContext, safFileSystem, geoIndexStore)
     val losslessMp4Remuxer = LosslessMp4Remuxer(appContext, fileSystem, mediaScanNotifier, safFileSystem)

@@ -250,7 +250,7 @@ private suspend fun openPdfSession(
             }
         }
 
-        is VfsPath.Ftp, is VfsPath.GDrive -> {
+        is VfsPath.Ftp, is VfsPath.GDrive, is VfsPath.ICloud -> {
             val cacheDir = File(context.cacheDir, "pdf_viewer").apply { mkdirs() }
             val tempFile = File.createTempFile("doc_", ".pdf", cacheDir)
             var fallbackPfd: ParcelFileDescriptor? = null

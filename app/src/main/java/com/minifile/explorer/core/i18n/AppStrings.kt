@@ -1001,6 +1001,58 @@ enum class Str {
     SETTINGS_ONLINE_PLACE_NAMES,
     SETTINGS_ONLINE_PLACE_NAMES_DESC,
     SETTINGS_OFFLINE_PLACES_CREDIT,
+
+    // iCloud Server (Unified iCloud Drive + iCloud Photos)
+    ICLOUD_SERVER,
+    ICLOUD_SERVER_SUBTITLE,
+    ICLOUD_SIGN_IN_TITLE,
+    ICLOUD_REAUTH_TITLE,
+    ICLOUD_APPLE_ID,
+    ICLOUD_PASSWORD,
+    ICLOUD_PASSWORD_NOT_SAVED,
+    ICLOUD_REGION,
+    ICLOUD_REGION_AUTO,
+    ICLOUD_REGION_GLOBAL,
+    ICLOUD_REGION_CHINA,
+    ICLOUD_SIGNING_IN,
+    ICLOUD_2FA_TITLE,
+    ICLOUD_2FA_PUSH_HINT,
+    ICLOUD_2FA_CHINA_SWITCH_HINT,
+    ICLOUD_2FA_SMS_HINT_FMT,
+    ICLOUD_2FA_CODE,
+    ICLOUD_VERIFY,
+    ICLOUD_RESEND_PUSH,
+    ICLOUD_USE_SMS,
+    ICLOUD_SELECT_PHONE,
+    ICLOUD_ADP_TITLE,
+    ICLOUD_ADP_DESC,
+    ICLOUD_WEB_ACCESS_DISABLED,
+    ICLOUD_FIDO2_UNSUPPORTED,
+    ICLOUD_INVALID_CREDENTIALS,
+    ICLOUD_INVALID_2FA_CODE,
+    ICLOUD_SESSION_EXPIRED,
+    ICLOUD_PHOTOS_READ_ONLY,
+    ICLOUD_ROOT_READ_ONLY,
+    ICLOUD_EMPTY_FILE_UNSUPPORTED,
+    ADDED_ICLOUD_MSG,
+    SIGNED_IN_ICLOUD,
+    ICLOUD_REMOVE_TITLE,
+    ICLOUD_REMOVE_DESC,
+    ICLOUD_DELETE_TRASH_NOTE,
+    ICLOUD_REAUTH_ACTION,
+    EDIT_ICLOUD,
+    UPDATED_ICLOUD,
+    REMOVED_ICLOUD,
+    MOVED_ICLOUD_TRASH,
+    ICLOUD_DOWNLOAD_BEFORE_SHARE,
+    ICLOUD_SHARED_ALBUMS_LOAD_FAILED,
+    ICLOUD_APPROVE_PCS_ACTION,
+    ICLOUD_PCS_REQUIRED_MSG,
+    ICLOUD_DEFAULTS_TO_APPLE_ID,
+    ICLOUD_WAITING_APPROVAL,
+    ICLOUD_SKIPPED_EMPTY_WARNING_FMT,
+    ICLOUD_REQUEST_FAILED,
+    ICLOUD_CONNECTION_ERROR,
 }
 
 class AppStrings(
@@ -1107,6 +1159,22 @@ object AppI18n {
         return ResolvedLanguage.entries.any { lang ->
             val strings = stringsFor(lang)
             keys.any { key -> message.contains(strings[key]) }
+        }
+    }
+
+    /** `true` when [message] is an iCloud session-expired error in any supported language. */
+    fun isICloudSessionExpiredMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return ResolvedLanguage.entries.any { lang ->
+            message.contains(stringsFor(lang)[Str.ICLOUD_SESSION_EXPIRED])
+        }
+    }
+
+    /** `true` when [message] is an iCloud ADP PCS-required error in any supported language. */
+    fun isICloudPcsRequiredMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return ResolvedLanguage.entries.any { lang ->
+            message.contains(stringsFor(lang)[Str.ICLOUD_PCS_REQUIRED_MSG])
         }
     }
 

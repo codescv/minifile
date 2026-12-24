@@ -12,6 +12,7 @@ enum class ShareDestinationKind {
     VOLUME,
     FTP,
     GDRIVE,
+    ICLOUD,
     FAVORITE,
 }
 
@@ -32,4 +33,5 @@ data class SaveSharedUiState(
     val progress: ShareImportProgress? = null,
     val errorMessage: String? = null,
     val reauthGDriveServerId: String? = null,
+    val reauthICloudServerId: String? = null,
 )

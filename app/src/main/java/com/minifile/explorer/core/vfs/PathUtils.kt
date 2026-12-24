@@ -3,6 +3,7 @@ package com.minifile.explorer.core.vfs
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.AppStrings
 import com.minifile.explorer.core.i18n.Str
+import java.text.Normalizer
 import java.util.Locale
 
 sealed interface NameValidation {
@@ -86,13 +87,15 @@ object PathUtils {
         isDirectory: Boolean = false,
         caseInsensitive: Boolean = false,
     ): String {
+        fun key(s: String): String =
+            if (caseInsensitive) Normalizer.normalize(s, Normalizer.Form.NFC).lowercase(Locale.ROOT) else s
+
         val lookup = if (caseInsensitive) {
-            existingNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+            existingNames.mapTo(HashSet()) { key(it) }
         } else {
             existingNames
         }
-        fun exists(candidate: String): Boolean =
-            if (caseInsensitive) candidate.lowercase(Locale.ROOT) in lookup else candidate in lookup
+        fun exists(candidate: String): Boolean = key(candidate) in lookup
 
         if (!exists(desired)) return desired
         val (base, ext) = splitBaseAndExtension(desired, isDirectory)
@@ -148,6 +151,15 @@ object PathUtils {
             }
 
             ancestor is VfsPath.GDrive && candidate is VfsPath.GDrive -> {
+                if (ancestor.serverId != candidate.serverId) return false
+                val a = ancestor.normalizedRemotePath
+                val c = candidate.normalizedRemotePath
+                if (a == c) false
+                else if (a == "/") c.startsWith("/") && c != "/"
+                else c.startsWith("$a/")
+            }
+
+            ancestor is VfsPath.ICloud && candidate is VfsPath.ICloud -> {
                 if (ancestor.serverId != candidate.serverId) return false
                 val a = ancestor.normalizedRemotePath
                 val c = candidate.normalizedRemotePath

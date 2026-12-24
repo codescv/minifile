@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -93,6 +94,8 @@ import com.minifile.explorer.core.gallery.MediaItem
 import com.minifile.explorer.core.gallery.MediaKind
 import com.minifile.explorer.core.gallery.TimelineBuilder
 import com.minifile.explorer.core.i18n.Str
+import com.minifile.explorer.core.icloud.ICLOUD_USER_AGENT
+import com.minifile.explorer.core.icloud.ICloudFileSystem
 import com.minifile.explorer.core.model.TransferMode
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
@@ -209,6 +212,18 @@ fun MediaViewerScreen(
         } else {
             val pagerState = rememberPagerState(initialPage = initialPage) { items.size }
             val currentItem = items.getOrNull(pagerState.currentPage) ?: items.first()
+            var currentNodeCanWrite by remember(currentItem.path) {
+                val initialWritable = !(currentItem.path is VfsPath.ICloud && ICloudFileSystem.isPhotosPath(currentItem.path))
+                mutableStateOf(initialWritable)
+            }
+            LaunchedEffect(currentItem.path) {
+                val st = withContext(Dispatchers.IO) {
+                    runCatching { container.fileSystem.stat(currentItem.path) }.getOrNull()
+                }
+                if (st != null) {
+                    currentNodeCanWrite = st.canWrite
+                }
+            }
 
             HorizontalPager(
                 state = pagerState,
@@ -345,23 +360,25 @@ fun MediaViewerScreen(
                             }
                         },
                     )
-                    ViewerActionButton(
-                        icon = Icons.Filled.Edit,
-                        label = s[Str.EDIT],
-                        onClick = { viewModel.openMediaEditor(currentItem.path) },
-                    )
-                    ViewerActionButton(
-                        icon = Icons.Filled.Delete,
-                        label = s[Str.DELETE],
-                        onClick = {
-                            coroutineScope.launch {
-                                val st = withContext(Dispatchers.IO) {
-                                    runCatching { container.fileSystem.stat(currentItem.path) }.getOrNull()
-                                } ?: currentItem.toFallbackNode()
-                                deleteNode = st
-                            }
-                        },
-                    )
+                    if (currentNodeCanWrite) {
+                        ViewerActionButton(
+                            icon = Icons.Filled.Edit,
+                            label = s[Str.EDIT],
+                            onClick = { viewModel.openMediaEditor(currentItem.path) },
+                        )
+                        ViewerActionButton(
+                            icon = Icons.Filled.Delete,
+                            label = s[Str.DELETE],
+                            onClick = {
+                                coroutineScope.launch {
+                                    val st = withContext(Dispatchers.IO) {
+                                        runCatching { container.fileSystem.stat(currentItem.path) }.getOrNull()
+                                    } ?: currentItem.toFallbackNode()
+                                    deleteNode = st
+                                }
+                            },
+                        )
+                    }
                     Box {
                         ViewerActionButton(
                             icon = Icons.Filled.MoreVert,
@@ -759,6 +776,22 @@ private fun VideoViewerPage(
         mutableFloatStateOf(initialRatio.coerceIn(0.25f, 4f))
     }
     var playerRef by remember(item.path) { mutableStateOf<MediaPlayer?>(null) }
+    var resolvedICloudStreamUrl by remember(item.path) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(item.path, playbackStarted) {
+        if (playbackStarted && item.path is VfsPath.ICloud && resolvedICloudStreamUrl == null) {
+            val icloudFs = (context.applicationContext as com.minifile.explorer.MiniFileApplication)
+                .container.icloudFileSystem
+            val url = withContext(Dispatchers.IO) {
+                runCatching { icloudFs.resolveStreamUrl(item.path) }.getOrNull()
+            }
+            if (url != null) {
+                resolvedICloudStreamUrl = url
+            } else {
+                playbackError = true
+            }
+        }
+    }
 
     LaunchedEffect(item.path) {
         if (poster == null) {
@@ -835,6 +868,8 @@ private fun VideoViewerPage(
                     )
                 }
             }
+        } else if (item.path is VfsPath.ICloud && resolvedICloudStreamUrl == null) {
+            CircularProgressIndicator(color = Color.White)
         } else {
             BoxWithConstraints(
                 contentAlignment = Alignment.Center,
@@ -859,6 +894,16 @@ private fun VideoViewerPage(
                                                 val safFs = (ctx.applicationContext as com.minifile.explorer.MiniFileApplication)
                                                     .container.safFileSystem
                                                 mp.setDataSource(ctx, safFs.buildDocumentUri(p))
+                                            }
+                                            is VfsPath.ICloud -> {
+                                                val streamUrl = resolvedICloudStreamUrl
+                                                    ?: throw IllegalStateException("Missing iCloud stream URL")
+                                                // Security (B7): NEVER pass cookies to MediaPlayer; signed CDN URL + User-Agent only!
+                                                mp.setDataSource(
+                                                    ctx,
+                                                    Uri.parse(streamUrl),
+                                                    mapOf("User-Agent" to ICLOUD_USER_AGENT),
+                                                )
                                             }
                                             else -> throw UnsupportedOperationException("Unsupported video source")
                                         }

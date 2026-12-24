@@ -86,6 +86,9 @@ import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.data.AndroidVolumeProvider
 import com.minifile.explorer.data.gdrive.AndroidAccountTokenProvider
 import com.minifile.explorer.data.gdrive.GDriveSignInState
+import com.minifile.explorer.data.icloud.ICloudSignInState
+import com.minifile.explorer.ui.components.EditICloudServerDialog
+import com.minifile.explorer.ui.components.ICloudPcsApprovalDialog
 import com.minifile.explorer.data.share.ShareIntentExtractor
 import com.minifile.explorer.data.update.InstallLaunchResult
 import com.minifile.explorer.data.update.UpdateUiState
@@ -335,6 +338,7 @@ private fun MiniFileRoot(
     val volumes by viewModel.volumes.collectAsState()
     val ftpServers by viewModel.ftpServers.collectAsState()
     val gdriveServers by viewModel.gdriveServers.collectAsState()
+    val icloudServers by viewModel.icloudServers.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
     val saveSharedState by viewModel.saveSharedState.collectAsState()
     val conflictPrompt by viewModel.conflictPrompt.collectAsState()
@@ -342,6 +346,9 @@ private fun MiniFileRoot(
     val bleLinkUi by viewModel.bleLinkUi.collectAsState()
     val reauthGDriveBookmark by viewModel.reauthGDriveBookmark.collectAsState()
     val gdriveSignInState by viewModel.gdriveSignInState.collectAsState()
+    val reauthICloudBookmark by viewModel.reauthICloudBookmark.collectAsState()
+    val pcsICloudPrompt by viewModel.pcsICloudPrompt.collectAsState()
+    val icloudSignInState by viewModel.icloudSignInState.collectAsState()
     val activeOps by container.operationRegistry.active.collectAsState()
     val ftpState by FtpServerHolder.state.collectAsState()
     val httpState by HttpServerHolder.state.collectAsState()
@@ -469,11 +476,14 @@ private fun MiniFileRoot(
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { event ->
             val reauthServerId = event.reauthGDriveServerId
+            val reauthICloudId = event.reauthICloudServerId
+            val pcsICloudReq = event.pcsICloudRequest
             val dest = event.destinationToOpen
             val canRetry = event.error != null && container.operationRegistry.canRetry(event.id)
             val curStrings = AppI18n.current()
             val actionLabel = when {
-                reauthServerId != null -> curStrings[Str.SIGN_IN]
+                reauthServerId != null || reauthICloudId != null -> curStrings[Str.SIGN_IN]
+                pcsICloudReq != null -> curStrings[Str.ICLOUD_APPROVE_PCS_ACTION]
                 dest != null -> event.openLabel
                 canRetry -> curStrings[Str.RETRY]
                 else -> null
@@ -481,11 +491,19 @@ private fun MiniFileRoot(
             val result = snackbarHostState.showSnackbar(
                 message = event.snackbarMessage,
                 actionLabel = actionLabel,
-                duration = if (reauthServerId != null) SnackbarDuration.Long else SnackbarDuration.Short,
+                duration = if (reauthServerId != null || reauthICloudId != null || pcsICloudReq != null) {
+                    SnackbarDuration.Long
+                } else {
+                    SnackbarDuration.Short
+                },
             )
             if (result == SnackbarResult.ActionPerformed) {
                 if (reauthServerId != null) {
                     viewModel.openReauthGDriveDialog(reauthServerId)
+                } else if (reauthICloudId != null) {
+                    viewModel.openReauthICloudDialog(reauthICloudId)
+                } else if (pcsICloudReq != null) {
+                    viewModel.openPcsICloudDialog(pcsICloudReq.first, pcsICloudReq.second)
                 } else if (dest != null) {
                     if (event.kind == OperationKind.COMPRESS &&
                         PathUtils.extensionOf(dest.displayName) == "zip"
@@ -510,6 +528,20 @@ private fun MiniFileRoot(
             viewModel.resetGDriveSignIn()
             viewModel.clearShareSaveError()
             viewModel.emitSimpleMessage(AppI18n.current().format(Str.SIGNED_IN_GDRIVE, success.bookmark.name))
+            if (browser.currentDir != null) {
+                viewModel.reloadCurrentDirectory(silent = false)
+            }
+        }
+    }
+
+    LaunchedEffect(reauthICloudBookmark?.id, pcsICloudPrompt?.first?.id, icloudSignInState) {
+        val success = icloudSignInState as? ICloudSignInState.Success
+        if ((reauthICloudBookmark != null || pcsICloudPrompt != null) && success != null) {
+            viewModel.dismissReauthICloudDialog()
+            viewModel.dismissPcsICloudDialog()
+            viewModel.resetICloudSignIn()
+            viewModel.clearShareSaveError()
+            viewModel.emitSimpleMessage(AppI18n.current().format(Str.SIGNED_IN_ICLOUD, success.bookmark.name))
             if (browser.currentDir != null) {
                 viewModel.reloadCurrentDirectory(silent = false)
             }
@@ -909,6 +941,7 @@ private fun MiniFileRoot(
             volumes,
             ftpServers,
             gdriveServers,
+            icloudServers,
             favorites,
             settings.ftpRoot,
             settings.httpRoot,
@@ -921,6 +954,7 @@ private fun MiniFileRoot(
             volumes = volumes,
             ftpServers = ftpServers,
             gdriveServers = gdriveServers,
+            icloudServers = icloudServers,
             favorites = favorites,
             fs = container.fileSystem,
             hasAllFilesAccess = hasAllFilesAccess,
@@ -936,6 +970,9 @@ private fun MiniFileRoot(
             onGrantAllFilesAccess = requestAllFilesAccess,
             onReauthGDrive = { serverId ->
                 viewModel.openReauthGDriveDialog(serverId)
+            },
+            onReauthICloud = { serverId ->
+                viewModel.openReauthICloudDialog(serverId)
             },
             onSave = {
                 viewModel.startSaveSharedFiles(context)
@@ -976,6 +1013,41 @@ private fun MiniFileRoot(
             onCancelSignIn = { viewModel.cancelGDriveSignIn() },
             onCopiedMessage = { viewModel.emitSimpleMessage(it) },
             onDismiss = { viewModel.dismissReauthGDriveDialog() },
+        )
+    }
+
+    reauthICloudBookmark?.let { target ->
+        EditICloudServerDialog(
+            bookmark = target,
+            startInReauthMode = true,
+            signInState = icloudSignInState,
+            onSaveMetadata = { updated ->
+                viewModel.updateICloudServer(updated)
+                viewModel.dismissReauthICloudDialog()
+            },
+            onRemove = {
+                viewModel.removeICloudServer(target.id)
+                viewModel.dismissReauthICloudDialog()
+            },
+            onStartReauth = { appleId, pwd, dispName, reg ->
+                viewModel.startICloudSignIn(appleId, pwd, dispName, reg, target)
+            },
+            onSubmit2FACode = { viewModel.submitICloud2FACode(it) },
+            onResendPush = { viewModel.resendICloudPush() },
+            onSwitchToSms = { viewModel.switchICloudToSms() },
+            onSelectSmsPhone = { viewModel.selectICloudSmsPhone(it) },
+            onCancelSignIn = { viewModel.cancelICloudSignIn() },
+            onDismiss = { viewModel.dismissReauthICloudDialog() },
+        )
+    }
+
+    pcsICloudPrompt?.let { (bookmark, service) ->
+        ICloudPcsApprovalDialog(
+            bookmark = bookmark,
+            service = service,
+            signInState = icloudSignInState,
+            onRetry = { viewModel.openPcsICloudDialog(bookmark.id, service) },
+            onCancel = { viewModel.dismissPcsICloudDialog() },
         )
     }
 
