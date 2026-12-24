@@ -75,6 +75,15 @@ class HotspotSessionGate(
     val isAnnounceArmed: Boolean
         get() = synchronized(lock) { activeAnnounceTokenLocked() != null }
 
+    /** `true` while any non-expired hotspot or BLE token (session, pre-approved begin, announce, or re-announce) is armed. */
+    val hasAnyArmedToken: Boolean
+        get() = synchronized(lock) {
+            activeSessionTokenLocked() != null ||
+                activePreApprovedBeginTokenLocked() != null ||
+                activeAnnounceTokenLocked() != null ||
+                activeReannounceTokenLocked() != null
+        }
+
     /** `true` while unauthenticated Hotspot Direct announces may be admitted (see [admitOpenAnnounce]). */
     val isOpenAnnounce: Boolean
         get() = synchronized(lock) { openAnnounce }

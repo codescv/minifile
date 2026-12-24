@@ -177,6 +177,7 @@ class BlePeerCoordinator(
     private val connector: WifiSpecifierConnector,
     private val fileSystem: FileSystem? = null,
     private val mediaScanNotifier: MediaScanNotifier = MediaScanNotifier.NOOP,
+    private val peerReceiveBridge: PeerReceiveBridge? = null,
 ) {
     private val appContext = context.applicationContext
     private val btManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -263,7 +264,6 @@ class BlePeerCoordinator(
         val decision: CompletableDeferred<Boolean> = CompletableDeferred(),
         @Volatile var accepted: Boolean = false,
         @Volatile var hostedHotspot: Boolean = false,
-        @Volatile var httpStartedHere: Boolean = false,
         /** Listening L2CAP server (API 29+) whose PSM went out in `ack`; closed after one accept or on any end. */
         @Volatile var l2capServer: BluetoothServerSocket? = null,
         @Volatile var l2capSocket: BluetoothSocket? = null,
@@ -297,8 +297,48 @@ class BlePeerCoordinator(
         activeSendAbort.set(abort)
     }
 
+    private val ephemeralHttp = BleEphemeralHttpController(
+        scope = scope,
+        httpStateFlow = HttpServerHolder.state,
+        startHttp = { FtpServerService.startHttp(appContext) },
+        stopHttp = { FtpServerService.stopHttp(appContext) },
+        isBusy = { isHttpBusyForEphemeralStop() },
+        graceMs = LocalOnlyHotspotManager.SESSION_GRACE_MS,
+        startTimeoutMs = HTTP_START_TIMEOUT_MS,
+    )
+
+    val ephemeralHttpOwned: Boolean
+        get() = ephemeralHttp.ephemeralHttpOwned
+
+    /** User explicitly started HTTP File Sharing: promote ownership and cancel any pending BLE teardown. */
+    fun onUserStartedHttp() {
+        ephemeralHttp.onUserStartedHttp()
+    }
+
+    /** Hands off BLE-ephemeral HTTP ownership to [LocalOnlyHotspotManager] and cancels any pending BLE stop timer. */
+    fun onHotspotOwnedHttp(): Boolean = ephemeralHttp.onHotspotOwnedHttp()
+
+    /** Cancels any pending BLE ephemeral HTTP stop timer without altering ownership. */
+    fun cancelEphemeralHttpStop() {
+        ephemeralHttp.cancelEphemeralHttpStop()
+    }
+
     init {
         refreshAvailability()
+        hotspotManager.setEphemeralHttpHandoff(
+            claim = { onHotspotOwnedHttp() },
+            releaseOnRollback = { ephemeralHttp.reclaimFromHotspotRollback() },
+        )
+        scope.launch {
+            var wasActive = HttpServerHolder.state.value.let { it.isRunning || it.isStarting }
+            HttpServerHolder.state.collect { st ->
+                val active = st.isRunning || st.isStarting
+                if (wasActive && !active) {
+                    ephemeralHttp.onHttpStoppedExternally()
+                }
+                wasActive = active
+            }
+        }
         scope.launch {
             for (device in infoReadQueue) {
                 runCatching { readInfoOnce(device) }
@@ -990,7 +1030,7 @@ class BlePeerCoordinator(
                 val psm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) openL2capServer(sess) else 0
                 Diag.log(Diag.BLE) { "l2cap server psm=$psm" }
                 val port = try {
-                    ensureHttpForReceive(sess)
+                    ensureHttpForReceive()
                 } catch (e: Exception) {
                     Diag.log(Diag.BLE) { "receiver HTTP start failed: ${e.message.orEmpty()} (psm=$psm)" }
                     if (psm in 1..65535) {
@@ -1019,8 +1059,8 @@ class BlePeerCoordinator(
                 }
                 if (!stillActive) {
                     closeL2capServer(sess)
-                    if (sess.httpStartedHere && !sess.hostedHotspot && synchronized(lock) { incomingSession == null }) {
-                        runCatching { FtpServerService.stopHttp(appContext) }
+                    if (!sess.hostedHotspot) {
+                        ephemeralHttp.requestStopNowOrDefer()
                     }
                     return
                 }
@@ -1051,14 +1091,23 @@ class BlePeerCoordinator(
         }
     }
 
-    private suspend fun ensureHttpForReceive(sess: IncomingSession): Int {
-        val st = HttpServerHolder.state.value
-        if (st.isRunning && st.boundPort in 1..65535) return st.boundPort
-        sess.httpStartedHere = true
-        FtpServerService.startHttp(appContext)
-        return withTimeout(HTTP_START_TIMEOUT_MS) {
-            HttpServerHolder.state.first { it.isRunning && it.boundPort in 1..65535 }.boundPort
+    private suspend fun ensureHttpForReceive(): Int = ephemeralHttp.ensureHttpForReceive()
+
+    private fun isHttpBusyForEphemeralStop(): Boolean {
+        val bleBusy = synchronized(lock) {
+            incomingSession != null ||
+                receivingSession != null ||
+                negotiationJob?.isActive == true
         }
+        if (bleBusy || _pendingIncoming.value != null || activeSendAbort.get() != null) return true
+        if (HttpServerHolder.state.value.activeClients > 0) return true
+        if (HttpServerHolder.hasActivePeerSessions) return true
+        if (peerReceiveBridge?.hasActiveSessions == true) return true
+        if (PeerOfferApprovals.instance.hasPending) return true
+        val gate = HttpServerHolder.hotspotGate
+        if (gate.hasAnyArmedToken || gate.isHosting || gate.isOpenAnnounce) return true
+        if (hotspotManager.isActiveOrStarting) return true
+        return false
     }
 
     private suspend fun onLink(device: BluetoothDevice, mode: LinkMode) {
@@ -1084,7 +1133,6 @@ class BlePeerCoordinator(
                 }
                 updateReceiverUi(sess, AppI18n.current()[Str.STARTING_HOTSPOT])
                 val info = try {
-                    if (sess.httpStartedHere) hotspotManager.adoptEphemeralHttp()
                     hotspotManager.start(HotspotPurpose.BLE_RECEIVER, sess.hello.tok)
                 } catch (e: Exception) {
                     Diag.log(Diag.BLE) { "receiver lohs-r hotspot failed: ${e.message.orEmpty()}" }
@@ -1194,12 +1242,10 @@ class BlePeerCoordinator(
         closeL2capServer(sess)
         _linkUi.value = _linkUi.value?.copy(phase = message, finished = true, showQr = false, qrFallback = false)
             ?: BleLinkUiState(BleLinkRole.RECEIVER, sess.hello.name, message, finished = true)
-        if (sess.hostedHotspot) hotspotManager.scheduleStop(LocalOnlyHotspotManager.SESSION_GRACE_MS)
-        if (sess.httpStartedHere && !sess.hostedHotspot) {
-            scope.launch {
-                delay(LocalOnlyHotspotManager.SESSION_GRACE_MS)
-                if (synchronized(lock) { incomingSession == null }) runCatching { FtpServerService.stopHttp(appContext) }
-            }
+        if (sess.hostedHotspot) {
+            hotspotManager.scheduleStop(LocalOnlyHotspotManager.SESSION_GRACE_MS)
+        } else {
+            ephemeralHttp.scheduleStop(LocalOnlyHotspotManager.SESSION_GRACE_MS)
         }
         refreshAdvertisedFlags()
         // The session kept the GATT server alive past MainActivity.onStop(): release it now that it's over.
@@ -1234,8 +1280,11 @@ class BlePeerCoordinator(
         sess.decision.complete(false)
         closeL2capServer(sess)
         sess.l2capSocket?.let { sock -> runCatching { sock.close() } }
-        if (sess.hostedHotspot) hotspotManager.stop()
-        if (sess.httpStartedHere && !sess.hostedHotspot) runCatching { FtpServerService.stopHttp(appContext) }
+        if (sess.hostedHotspot) {
+            hotspotManager.stop()
+        } else {
+            ephemeralHttp.requestStopNowOrDefer()
+        }
         refreshAdvertisedFlags()
         _linkUi.value = if (error != null && sess.accepted) {
             BleLinkUiState(BleLinkRole.RECEIVER, sess.hello.name, AppI18n.current()[Str.BLE_FAILED], error = error, finished = true)

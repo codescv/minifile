@@ -221,4 +221,26 @@ class HotspotSessionGateTest {
         assertEquals(HotspotSessionGate.BeginGate.MATCHED, gate.checkBeginToken(tok))
         assertFalse(gate.isPreApprovedArmed)
     }
+
+    @Test
+    fun hasAnyArmedToken_tracksSessionPreApprovedAnnounceReannounceAndExpiry() {
+        assertFalse(gate.hasAnyArmedToken)
+
+        gate.armSessionToken(tok)
+        assertTrue(gate.hasAnyArmedToken)
+        nowMs += HotspotSessionGate.TOKEN_TTL_MS
+        assertFalse(gate.hasAnyArmedToken)
+
+        gate.armPreApprovedBeginToken(tok)
+        assertTrue(gate.hasAnyArmedToken)
+        assertTrue(gate.clearPreApprovedBeginTokenIfMatches(tok))
+        assertFalse(gate.hasAnyArmedToken)
+
+        gate.armAnnounceToken(tok)
+        assertTrue(gate.hasAnyArmedToken)
+        assertTrue(gate.consumeAnnounceToken(tok, "ios-1"))
+        assertTrue("bound re-announce grant must still count as armed until TTL", gate.hasAnyArmedToken)
+        nowMs += HotspotSessionGate.TOKEN_TTL_MS
+        assertFalse(gate.hasAnyArmedToken)
+    }
 }

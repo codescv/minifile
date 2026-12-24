@@ -35,6 +35,9 @@ class PeerReceiveBridge(
 
     private val sessions = ConcurrentHashMap<String, ActiveReceiveOp>()
 
+    val hasActiveSessions: Boolean
+        get() = sessions.isNotEmpty()
+
     fun onHttpEvent(engine: HttpFileServerEngine, event: HttpEvent) {
         when (event) {
             is HttpEvent.PeerSessionStart -> {

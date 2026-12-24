@@ -39,6 +39,9 @@ class PeerOfferApprovals(
     private val _pendingRequest = MutableStateFlow<IncomingBleRequest?>(null)
     val pendingRequest: StateFlow<IncomingBleRequest?> = _pendingRequest.asStateFlow()
 
+    val hasPending: Boolean
+        get() = synchronized(lock) { pending != null }
+
     /**
      * Blocks the caller (an HTTP connection thread) until the user answers. Returns `true` immediately when
      * [confirmRequired] is `false`; `false` when another offer is already pending, on Decline, or on timeout.

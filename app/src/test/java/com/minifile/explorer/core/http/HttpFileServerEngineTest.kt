@@ -1,5 +1,7 @@
 package com.minifile.explorer.core.http
 
+import com.minifile.explorer.core.model.JsonValue
+import com.minifile.explorer.core.model.MiniJson
 import com.minifile.explorer.core.vfs.LocalFileSystem
 import com.minifile.explorer.core.vfs.VfsPath
 import org.junit.After
@@ -457,11 +459,16 @@ class HttpFileServerEngineTest {
         assertEquals(405, sendRawHttp(srv.boundPort, "GET", "/api/peer/mkdir?path=dir").status)
         assertEquals(405, sendRawHttp(srv.boundPort, "GET", "/api/peer/end?session=abc").status)
 
+        // Begin an active peer session for /api/peer/send tests (steps 3-4), then close it before step 5.
+        val beginResp = sendRawHttp(srv.boundPort, "POST", "/api/peer/begin?files=2&bytes=4&device=TestPhone")
+        assertEquals(200, beginResp.status)
+        val sid = (MiniJson.parse(beginResp.text) as JsonValue.Obj).str("session")!!
+
         // 3. POST /api/peer/send without Content-Length returns 411 Length Required
         val missingLenResp = sendRawHttp(
             port = srv.boundPort,
             method = "POST",
-            target = "/api/peer/send?path=test.txt",
+            target = "/api/peer/send?session=$sid&path=test.txt",
             headers = emptyMap(),
             body = null,
         )
@@ -478,12 +485,14 @@ class HttpFileServerEngineTest {
             val symResp = sendRawHttp(
                 port = srv.boundPort,
                 method = "POST",
-                target = "/api/peer/send?path=sym_escape/pwned.txt",
+                target = "/api/peer/send?session=$sid&path=sym_escape/pwned.txt",
                 body = "evil".toByteArray(Charsets.UTF_8),
             )
             assertEquals(403, symResp.status)
             assertFalse(File(outsideDir, "pwned.txt").exists())
         }
+
+        assertEquals(200, sendRawHttp(srv.boundPort, "POST", "/api/peer/end?session=$sid&ok=1").status)
 
         // 5. Concurrent session cap (max 8 active sessions -> 9th returns 503)
         repeat(8) { idx ->
@@ -492,5 +501,59 @@ class HttpFileServerEngineTest {
         }
         val ninth = sendRawHttp(srv.boundPort, "POST", "/api/peer/begin?files=1&bytes=10&device=Phone9")
         assertEquals(503, ninth.status)
+    }
+
+    @Test
+    fun peerSendAndMkdir_requireNonEmptySessionParameter() {
+        val srv = startServer(readOnly = false)
+        fun assertMissingSession(resp: RawHttpResponse) {
+            assertEquals(400, resp.status)
+            val body = MiniJson.parse(resp.text) as JsonValue.Obj
+            assertEquals("missing", body.str("code"))
+        }
+
+        // POST /api/peer/send rejects omitted, empty, and blank session parameters with 400 (code="missing").
+        assertMissingSession(
+            sendRawHttp(srv.boundPort, "POST", "/api/peer/send?path=no_session.txt", body = "abc".toByteArray()),
+        )
+        assertMissingSession(
+            sendRawHttp(srv.boundPort, "POST", "/api/peer/send?session=&path=empty_session.txt", body = "abc".toByteArray()),
+        )
+        assertMissingSession(
+            sendRawHttp(srv.boundPort, "POST", "/api/peer/send?session=%20%20&path=blank_session.txt", body = "abc".toByteArray()),
+        )
+        assertFalse(File(rootDir, "Received/no_session.txt").exists())
+        assertFalse(File(rootDir, "Received/empty_session.txt").exists())
+        assertFalse(File(rootDir, "Received/blank_session.txt").exists())
+
+        // POST /api/peer/mkdir rejects omitted, empty, and blank session parameters with 400 (code="missing").
+        assertMissingSession(sendRawHttp(srv.boundPort, "POST", "/api/peer/mkdir?path=no_session_dir"))
+        assertMissingSession(sendRawHttp(srv.boundPort, "POST", "/api/peer/mkdir?session=&path=empty_session_dir"))
+        assertMissingSession(sendRawHttp(srv.boundPort, "POST", "/api/peer/mkdir?session=%20%20&path=blank_session_dir"))
+        assertFalse(File(rootDir, "Received/no_session_dir").exists())
+        assertFalse(File(rootDir, "Received/empty_session_dir").exists())
+        assertFalse(File(rootDir, "Received/blank_session_dir").exists())
+
+        // POST /api/peer/end also returns 400 (code="missing") when session is omitted.
+        assertMissingSession(sendRawHttp(srv.boundPort, "POST", "/api/peer/end"))
+
+        // With an active session from /api/peer/begin, both /api/peer/mkdir and /api/peer/send succeed.
+        val beginResp = sendRawHttp(srv.boundPort, "POST", "/api/peer/begin?files=1&bytes=2&device=Peer")
+        assertEquals(200, beginResp.status)
+        val sid = (MiniJson.parse(beginResp.text) as JsonValue.Obj).str("session")!!
+
+        val mkdirResp = sendRawHttp(srv.boundPort, "POST", "/api/peer/mkdir?session=$sid&path=valid_dir")
+        assertEquals(201, mkdirResp.status)
+        assertTrue(File(rootDir, "Received/valid_dir").isDirectory)
+
+        val sendResp = sendRawHttp(
+            port = srv.boundPort,
+            method = "POST",
+            target = "/api/peer/send?session=$sid&path=valid_dir/ok.txt",
+            body = "ok".toByteArray(Charsets.UTF_8),
+        )
+        assertEquals(201, sendResp.status)
+        assertEquals("ok", File(rootDir, "Received/valid_dir/ok.txt").readText())
+        assertEquals(200, sendRawHttp(srv.boundPort, "POST", "/api/peer/end?session=$sid&ok=1").status)
     }
 }

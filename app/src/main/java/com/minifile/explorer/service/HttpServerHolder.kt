@@ -43,8 +43,15 @@ object HttpServerHolder {
     private var nextId = 1L
     private val sessionLogRowIds = LinkedHashMap<String, Long>()
     private val sessionPeerNames = LinkedHashMap<String, String>()
+    private val activePeerSessionIds = LinkedHashSet<String>()
     private val _state = MutableStateFlow(HttpServerState())
     val state: StateFlow<HttpServerState> = _state.asStateFlow()
+
+    val activePeerSessionCount: Int
+        get() = synchronized(lock) { activePeerSessionIds.size }
+
+    val hasActivePeerSessions: Boolean
+        get() = synchronized(lock) { activePeerSessionIds.isNotEmpty() }
 
     /**
      * Process-wide hotspot/BLE token + interface gate shared by every [com.minifile.explorer.core.http.HttpFileServerEngine]
@@ -109,6 +116,7 @@ object HttpServerHolder {
         }
         sessionLogRowIds.clear()
         sessionPeerNames.clear()
+        activePeerSessionIds.clear()
         _state.value = _state.value.copy(
             isRunning = false,
             isStarting = false,
@@ -154,6 +162,7 @@ object HttpServerHolder {
             }
 
             is HttpEvent.PeerSessionStart -> {
+                activePeerSessionIds.add(event.sessionId)
                 sessionPeerNames[event.sessionId] = event.deviceName
                 val countLabel = if (event.totalFiles == 1) "1 file" else "${event.totalFiles} files"
                 val summary = "⇐ ${event.deviceName}  0/${event.totalFiles} ($countLabel · ${formatBytesShort(event.totalBytes)})"
@@ -181,6 +190,7 @@ object HttpServerHolder {
             }
 
             is HttpEvent.PeerSessionEnd -> {
+                activePeerSessionIds.remove(event.sessionId)
                 val peerName = sessionPeerNames.remove(event.sessionId) ?: event.deviceName
                 val rowId = sessionLogRowIds.remove(event.sessionId)
                 val secStr = String.format(Locale.US, "%.1f s", (event.durationMs.coerceAtLeast(1L)) / 1000.0)

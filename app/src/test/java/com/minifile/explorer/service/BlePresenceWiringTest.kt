@@ -107,4 +107,60 @@ class BlePresenceWiringTest {
         assertTrue("publishEndpoint must update only endpoint fields without re-arming or clearing tokens", publish.contains("applyGateEndpoint(updated)"))
         assertFalse(publish.contains("applyGate(updated)"))
     }
+
+    @Test
+    fun ephemeralHttpOwnership_isCoordinatorScoped_guardedAndWiredAcrossBleHotspotAndViewModel() {
+        val vm = src("ui/MainViewModel.kt")
+        val onUserStarted = vm.substringAfter("fun onUserStartedHttp() {").substringBefore("// --- Scheme B host:")
+        assertTrue("MainViewModel.onUserStartedHttp must notify LocalOnlyHotspotManager", onUserStarted.contains("localOnlyHotspotManager?.onUserStartedHttp()"))
+        assertTrue("MainViewModel.onUserStartedHttp must notify BlePeerCoordinator", onUserStarted.contains("blePeerCoordinator?.onUserStartedHttp()"))
+
+        val ble = src("service/BlePeerCoordinator.kt")
+        assertFalse("per-session httpStartedHere must be replaced by coordinator-level ownership", ble.contains("httpStartedHere"))
+        assertTrue(ble.contains("private val ephemeralHttp = BleEphemeralHttpController("))
+        assertTrue(ble.contains("fun onUserStartedHttp()"))
+        assertTrue(ble.contains("fun onHotspotOwnedHttp(): Boolean"))
+        assertTrue(ble.contains("fun cancelEphemeralHttpStop()"))
+        assertTrue(ble.contains("hotspotManager.setEphemeralHttpHandoff("))
+        assertTrue(ble.contains("ephemeralHttp.onHttpStoppedExternally()"))
+
+        val busy = ble.substringAfter("private fun isHttpBusyForEphemeralStop(): Boolean {").substringBefore("private suspend fun onLink(")
+        assertTrue(busy.contains("incomingSession != null"))
+        assertTrue(busy.contains("receivingSession != null"))
+        assertTrue(busy.contains("negotiationJob?.isActive == true"))
+        assertTrue(busy.contains("HttpServerHolder.state.value.activeClients > 0"))
+        assertTrue(busy.contains("HttpServerHolder.hasActivePeerSessions"))
+        assertTrue(busy.contains("peerReceiveBridge?.hasActiveSessions == true"))
+        assertTrue(busy.contains("PeerOfferApprovals.instance.hasPending"))
+        assertTrue(busy.contains("gate.hasAnyArmedToken"))
+        assertTrue(busy.contains("hotspotManager.isActiveOrStarting"))
+
+        val finish = ble.substringAfter("private suspend fun finishIncoming(").substringBefore("private fun endIncomingSession(")
+        assertTrue(finish.contains("ephemeralHttp.scheduleStop(LocalOnlyHotspotManager.SESSION_GRACE_MS)"))
+        assertFalse(finish.contains("FtpServerService.stopHttp"))
+
+        val end = ble.substringAfter("private fun endIncomingSession(").substringBefore("private fun updateReceiverUi(")
+        assertTrue(end.contains("ephemeralHttp.requestStopNowOrDefer()"))
+        assertFalse(end.contains("FtpServerService.stopHttp"))
+
+        val onHello = ble.substringAfter("private suspend fun onHello(").substringBefore("private suspend fun ensureHttpForReceive(")
+        assertTrue(onHello.contains("ephemeralHttp.requestStopNowOrDefer()"))
+        assertFalse(onHello.contains("FtpServerService.stopHttp"))
+
+        val hotspot = src("service/LocalOnlyHotspotManager.kt")
+        assertTrue(hotspot.contains("private val httpOwner = HotspotHttpOwner("))
+        assertTrue(hotspot.contains("val isActiveOrStarting: Boolean"))
+        assertTrue(hotspot.contains("internal fun setEphemeralHttpHandoff("))
+        assertTrue(hotspot.contains("httpOwner.onReservationActive()"))
+        assertTrue(hotspot.contains("httpOwner.consumeStopHttpOnTeardown()"))
+
+        val container = src("di/AppContainer.kt")
+        assertTrue(container.contains("peerReceiveBridge = peerReceiveBridge"))
+
+        val holder = src("service/HttpServerHolder.kt")
+        assertTrue("Web UI /upload and downloads rely on event.peerSessionId == null", holder.contains("if (event.peerSessionId == null)"))
+        assertTrue(holder.contains("val hasActivePeerSessions: Boolean"))
+        val clearLog = holder.substringAfter("fun clearLog()").substringBefore("private fun logDiagEvent(")
+        assertFalse("clearLog must not clear activePeerSessionIds", clearLog.contains("activePeerSessionIds"))
+    }
 }

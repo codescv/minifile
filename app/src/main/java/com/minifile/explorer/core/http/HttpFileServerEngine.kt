@@ -1549,10 +1549,11 @@ class HttpFileServerEngine(
             throw FtpAccessDeniedException("Server is in read-only mode")
         }
 
-        val sessionId = query["session"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (sessionId != null) {
-            lookupActiveSessionOrThrow(sessionId)
+        val sessionId = query["session"]?.trim().orEmpty()
+        if (sessionId.isEmpty()) {
+            throw HttpStatusException(400, "Bad Request", "Missing 'session' parameter", code = "missing")
         }
+        lookupActiveSessionOrThrow(sessionId)
 
         val rawPathParam = extractRawQueryParam(rawQuery, "path")
             ?: throw HttpStatusException(400, "Bad Request", "Missing 'path' query parameter")
@@ -1602,8 +1603,11 @@ class HttpFileServerEngine(
             throw FtpAccessDeniedException("Server is in read-only mode")
         }
 
-        val sessionId = query["session"]?.trim()?.takeIf { it.isNotEmpty() }
-        val session = if (sessionId != null) lookupActiveSessionOrThrow(sessionId) else null
+        val sessionId = query["session"]?.trim().orEmpty()
+        if (sessionId.isEmpty()) {
+            throw HttpStatusException(400, "Bad Request", "Missing 'session' parameter", code = "missing")
+        }
+        val session = lookupActiveSessionOrThrow(sessionId)
 
         val te = headers["transfer-encoding"]?.lowercase(Locale.ROOT).orEmpty()
         val clHeader = headers["content-length"]
@@ -1690,8 +1694,7 @@ class HttpFileServerEngine(
             }
         }
 
-        val sessionTag = session?.shortTag
-            ?: UUID.randomUUID().toString().replace("-", "").take(8)
+        val sessionTag = session.shortTag
         val tempLeafName = buildTempPartName(desiredLeafName, sessionTag)
         val candidateTemp = fs.child(resolvedDir.vfsPath, tempLeafName)
         pathResolver.ensureLocalInside(candidateTemp)
@@ -1707,14 +1710,12 @@ class HttpFileServerEngine(
             runCatching { fs.delete(existingTemp.path) }
         }
 
-        if (session != null) {
-            synchronized(peerSessionLock) {
-                if (session.cancelled || session.id in cancelledPeerSessions) {
-                    throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
-                }
-                session.lastActiveMs = System.currentTimeMillis()
-                session.activeSockets.add(socket)
+        synchronized(peerSessionLock) {
+            if (session.cancelled || session.id in cancelledPeerSessions) {
+                throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
             }
+            session.lastActiveMs = System.currentTimeMillis()
+            session.activeSockets.add(socket)
         }
 
         var tempCreatedPath: VfsPath? = null
@@ -1727,13 +1728,11 @@ class HttpFileServerEngine(
             }
             tempCreatedPath = createdTemp
             inFlightTempFiles.add(createdTemp)
-            if (session != null) {
-                synchronized(peerSessionLock) {
-                    if (session.cancelled) {
-                        throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
-                    }
-                    session.activeTempFiles.add(createdTemp)
+            synchronized(peerSessionLock) {
+                if (session.cancelled) {
+                    throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
                 }
+                session.activeTempFiles.add(createdTemp)
             }
 
             // All guards passed — now send 100 Continue if requested!
@@ -1747,18 +1746,16 @@ class HttpFileServerEngine(
             var written = 0L
             var sinceLastProgress = 0L
 
-            if (session != null) {
-                _events.tryEmit(
-                    HttpEvent.PeerProgress(
-                        sessionId = session.id,
-                        processedFiles = synchronized(peerSessionLock) { session.completedFiles },
-                        totalFiles = session.expectedFiles,
-                        processedBytes = synchronized(peerSessionLock) { session.completedBytes },
-                        totalBytes = session.expectedBytes,
-                        currentItem = relDisplay,
-                    ),
-                )
-            }
+            _events.tryEmit(
+                HttpEvent.PeerProgress(
+                    sessionId = session.id,
+                    processedFiles = synchronized(peerSessionLock) { session.completedFiles },
+                    totalFiles = session.expectedFiles,
+                    processedBytes = synchronized(peerSessionLock) { session.completedBytes },
+                    totalBytes = session.expectedBytes,
+                    currentItem = relDisplay,
+                ),
+            )
 
             fs.openOutput(createdTemp, append = false).use { fileOut ->
                 val buf = ByteArray(64 * 1024)
@@ -1766,7 +1763,7 @@ class HttpFileServerEngine(
                     if (!running.get()) {
                         throw IOException("Server stopped during peer upload")
                     }
-                    if (session?.cancelled == true) {
+                    if (session.cancelled) {
                         throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
                     }
                     val toRead = minOf((contentLength - written), buf.size.toLong()).toInt()
@@ -1776,31 +1773,29 @@ class HttpFileServerEngine(
                         fileOut.write(buf, 0, n)
                         written += n
                         sinceLastProgress += n
-                        if (session != null) {
-                            session.lastActiveMs = System.currentTimeMillis()
-                            if (sinceLastProgress >= PEER_PROGRESS_STEP_BYTES) {
-                                sinceLastProgress = 0L
-                                val (doneFiles, doneBytes) = synchronized(peerSessionLock) {
-                                    session.completedFiles to (session.completedBytes + written)
-                                }
-                                _events.tryEmit(
-                                    HttpEvent.PeerProgress(
-                                        sessionId = session.id,
-                                        processedFiles = doneFiles,
-                                        totalFiles = session.expectedFiles,
-                                        processedBytes = doneBytes,
-                                        totalBytes = session.expectedBytes,
-                                        currentItem = relDisplay,
-                                    ),
-                                )
+                        session.lastActiveMs = System.currentTimeMillis()
+                        if (sinceLastProgress >= PEER_PROGRESS_STEP_BYTES) {
+                            sinceLastProgress = 0L
+                            val (doneFiles, doneBytes) = synchronized(peerSessionLock) {
+                                session.completedFiles to (session.completedBytes + written)
                             }
+                            _events.tryEmit(
+                                HttpEvent.PeerProgress(
+                                    sessionId = session.id,
+                                    processedFiles = doneFiles,
+                                    totalFiles = session.expectedFiles,
+                                    processedBytes = doneBytes,
+                                    totalBytes = session.expectedBytes,
+                                    currentItem = relDisplay,
+                                ),
+                            )
                         }
                     }
                 }
                 fileOut.flush()
             }
 
-            if (session?.cancelled == true) {
+            if (session.cancelled) {
                 throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
             }
             if (written != contentLength) {
@@ -1812,7 +1807,7 @@ class HttpFileServerEngine(
             }
 
             val (finalPath, chosenLeafName) = peerFsMutex.withLock {
-                if (session?.cancelled == true) {
+                if (session.cancelled) {
                     throw HttpStatusException(410, "Gone", "Transfer rejected by receiver")
                 }
                 val currentDest = fs.child(resolvedDir.vfsPath, desiredLeafName)
@@ -1866,24 +1861,22 @@ class HttpFileServerEngine(
             val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             val virtualFilePath = "${resolvedDir.virtualPath}/$chosenLeafName"
 
-            if (session != null) {
-                val (doneFiles, doneBytes) = synchronized(peerSessionLock) {
-                    session.completedFiles += 1
-                    session.completedBytes += written
-                    session.lastActiveMs = System.currentTimeMillis()
-                    session.completedFiles to session.completedBytes
-                }
-                _events.tryEmit(
-                    HttpEvent.PeerProgress(
-                        sessionId = session.id,
-                        processedFiles = doneFiles,
-                        totalFiles = session.expectedFiles,
-                        processedBytes = doneBytes,
-                        totalBytes = session.expectedBytes,
-                        currentItem = relDisplay,
-                    ),
-                )
+            val (doneFiles, doneBytes) = synchronized(peerSessionLock) {
+                session.completedFiles += 1
+                session.completedBytes += written
+                session.lastActiveMs = System.currentTimeMillis()
+                session.completedFiles to session.completedBytes
             }
+            _events.tryEmit(
+                HttpEvent.PeerProgress(
+                    sessionId = session.id,
+                    processedFiles = doneFiles,
+                    totalFiles = session.expectedFiles,
+                    processedBytes = doneBytes,
+                    totalBytes = session.expectedBytes,
+                    currentItem = relDisplay,
+                ),
+            )
 
             _events.tryEmit(HttpEvent.Request(clientIp, "POST", rawTarget, 201))
             _events.tryEmit(
@@ -1893,7 +1886,7 @@ class HttpFileServerEngine(
                     path = virtualFilePath,
                     bytes = written,
                     durationMs = elapsed,
-                    peerSessionId = session?.id,
+                    peerSessionId = session.id,
                 ),
             )
 
@@ -1918,12 +1911,10 @@ class HttpFileServerEngine(
             )
             return !closeConnection
         } finally {
-            if (session != null) {
-                synchronized(peerSessionLock) {
-                    session.activeSockets.remove(socket)
-                    if (tempCreatedPath != null) {
-                        session.activeTempFiles.remove(tempCreatedPath)
-                    }
+            synchronized(peerSessionLock) {
+                session.activeSockets.remove(socket)
+                if (tempCreatedPath != null) {
+                    session.activeTempFiles.remove(tempCreatedPath)
                 }
             }
             if (tempCreatedPath != null) {
@@ -1949,7 +1940,7 @@ class HttpFileServerEngine(
 
         val sessionId = query["session"]?.trim().orEmpty()
         if (sessionId.isEmpty()) {
-            throw HttpStatusException(400, "Bad Request", "Missing 'session' parameter")
+            throw HttpStatusException(400, "Bad Request", "Missing 'session' parameter", code = "missing")
         }
 
         val okFlag = query["ok"] != "0" && !query["ok"].equals("false", ignoreCase = true)

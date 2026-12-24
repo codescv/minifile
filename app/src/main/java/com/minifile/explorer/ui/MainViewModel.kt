@@ -2146,9 +2146,10 @@ class MainViewModel internal constructor(
         _container?.blePeerCoordinator?.restartRadios()
     }
 
-    /** The user started HTTP Share explicitly: it must not stay confined to an ephemeral hotspot. */
+    /** The user started HTTP Share explicitly: it must not stay confined to an ephemeral hotspot or be stopped by BLE teardown. */
     fun onUserStartedHttp() {
         _container?.localOnlyHotspotManager?.onUserStartedHttp()
+        _container?.blePeerCoordinator?.onUserStartedHttp()
     }
 
     // --- Scheme B host: Hotspot Direct ---

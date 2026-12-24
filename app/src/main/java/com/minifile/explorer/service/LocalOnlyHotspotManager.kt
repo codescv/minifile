@@ -92,10 +92,16 @@ class LocalOnlyHotspotManager(
     @Volatile
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
+    private val httpOwner = HotspotHttpOwner(
+        httpStateFlow = HttpServerHolder.state,
+        startHttp = { FtpServerService.startHttp(appContext) },
+        stopHttp = { FtpServerService.stopHttp(appContext) },
+        startTimeoutMs = HTTP_START_TIMEOUT_MS,
+    )
+
     /** Spec §2.4 [v2]: the HTTP share was auto-started for this hotspot and is stopped with it. */
-    @Volatile
-    var httpStartedForHotspot: Boolean = false
-        private set
+    val httpStartedForHotspot: Boolean
+        get() = httpOwner.httpStartedForHotspot
 
     private var autoStopJob: Job? = null
     private var endpointRefineJob: Job? = null
@@ -111,6 +117,16 @@ class LocalOnlyHotspotManager(
 
     val activeInfo: HotspotInfo?
         get() = (state.value as? HotspotState.Active)?.info
+
+    val isActiveOrStarting: Boolean
+        get() = state.value is HotspotState.Starting || state.value is HotspotState.Active
+
+    internal fun setEphemeralHttpHandoff(
+        claim: () -> Boolean,
+        releaseOnRollback: () -> Unit,
+    ) {
+        httpOwner.setExternalHandoff(claim = claim, releaseOnRollback = releaseOnRollback)
+    }
 
     init {
         scope.launch {
@@ -140,6 +156,7 @@ class LocalOnlyHotspotManager(
 
         val existing = activeInfo
         val base: HotspotInfo = if (existing != null && reservation != null) {
+            httpOwner.onReservationActive()
             existing
         } else {
             _state.value = HotspotState.Starting
@@ -158,6 +175,7 @@ class LocalOnlyHotspotManager(
                 throw e
             }
             reservation = res
+            httpOwner.onReservationActive()
             // Keep MFP1 discovery unbound from `wlan0` while hosting, even before the LOHS address is known.
             peerDiscoveryHolder.setHostingHotspot(true)
             val cfg = extractConfig(res)
@@ -239,8 +257,7 @@ class LocalOnlyHotspotManager(
             gate.reset()
             peerDiscoveryHolder.setLocalHotspot(null)
             peerDiscoveryHolder.setHostingHotspot(false)
-            val stopHttp = httpStartedForHotspot
-            httpStartedForHotspot = false
+            val stopHttp = httpOwner.consumeStopHttpOnTeardown()
             if (stopHttp && !fromService) {
                 runCatching { FtpServerService.stopHttp(appContext) }
             }
@@ -252,7 +269,7 @@ class LocalOnlyHotspotManager(
 
     /** The user explicitly started the HTTP share: it is no longer ephemeral nor confined to the hotspot. */
     fun onUserStartedHttp() {
-        httpStartedForHotspot = false
+        httpOwner.onUserStartedHttp()
         gate.confineToHotspot = false
     }
 
@@ -261,7 +278,7 @@ class LocalOnlyHotspotManager(
      * link mode was known): treat it as ephemeral so it is confined to the hotspot and stopped with it.
      */
     fun adoptEphemeralHttp() {
-        httpStartedForHotspot = true
+        httpOwner.adoptEphemeralHttp()
     }
 
     private fun applyGate(info: HotspotInfo) {
@@ -413,29 +430,13 @@ class LocalOnlyHotspotManager(
     }
 
     private suspend fun ensureHttpRunning(): Int {
-        val st = HttpServerHolder.state.value
-        if (st.isRunning && st.boundPort in 1..65535) return st.boundPort
-        if (!st.isRunning) {
-            httpStartedForHotspot = true
-            FtpServerService.startHttp(appContext)
-        }
-        val deadline = System.currentTimeMillis() + HTTP_START_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val s = HttpServerHolder.state.value
-            if (s.isRunning && s.boundPort in 1..65535) return s.boundPort
-            if (!s.isStarting && !s.isRunning && s.lastError != null) break
-            delay(100)
-        }
-        rollbackHttpIfNeeded()
+        httpOwner.ensureHttpRunning()?.let { return it }
         Diag.log(Diag.HOTSPOT) { "HTTP server did not start for hotspot: ${HttpServerHolder.state.value.lastError.orEmpty()}" }
         throw HotspotException(HttpServerHolder.state.value.lastError ?: AppI18n.current()[Str.HOTSPOT_SERVER_FAILED])
     }
 
     private fun rollbackHttpIfNeeded() {
-        if (httpStartedForHotspot) {
-            httpStartedForHotspot = false
-            runCatching { FtpServerService.stopHttp(appContext) }
-        }
+        httpOwner.rollbackHttpIfNeeded()
     }
 
     @SuppressLint("MissingPermission") // checked via NearbyPermissions.hasHotspotPermissions above

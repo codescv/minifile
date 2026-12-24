@@ -213,6 +213,7 @@ class AppContainer(context: Context) {
             connector = wifiSpecifierConnector,
             fileSystem = fileSystem,
             mediaScanNotifier = mediaScanNotifier,
+            peerReceiveBridge = peerReceiveBridge,
         )
     }
 }
