@@ -798,6 +798,11 @@ data class ICloudSharedAlbum(
     val displayName: String,
 )
 
+enum class ICloudSharedAlbumItemSource {
+    WEBGETASSETS,
+    WEBSTREAM,
+}
+
 data class ICloudSharedAlbumItem(
     val photoGuid: String,
     val checksum: String,
@@ -809,5 +814,9 @@ data class ICloudSharedAlbumItem(
     val album: ICloudSharedAlbum,
     val downloadUrl: String? = null,
     val thumbUrl: String? = null,
+    val previewUrl: String? = null,
     val urlExpiryMs: Long = 0L,
+    val sourceKind: ICloudSharedAlbumItemSource = ICloudSharedAlbumItemSource.WEBGETASSETS,
+    val assetIndex: Int = -1,
+    val masterRecordName: String = "",
 )

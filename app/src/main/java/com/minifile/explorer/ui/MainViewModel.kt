@@ -1480,6 +1480,8 @@ class MainViewModel internal constructor(
                 } else {
                     galleryController.clearScope()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val str = AppI18n.current()
                 val msg = if (dir is VfsPath.ICloud) {
@@ -2103,6 +2105,8 @@ class MainViewModel internal constructor(
                     deps.fileOperations.createFolder(dir, name.trim())
                 }
                 reloadCurrentDirectory(silent = true)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = if (dir is VfsPath.ICloud) {
                     ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.FAILED_CREATE_FOLDER])
@@ -2139,6 +2143,8 @@ class MainViewModel internal constructor(
                 if (openInEditor) {
                     openOverlay(OverlayScreen.TextEditor(created, forceEdit = true))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = if (dir is VfsPath.ICloud) {
                     ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.FAILED_CREATE_FILE])
@@ -2166,6 +2172,8 @@ class MainViewModel internal constructor(
                 clearSelection()
                 reloadCurrentDirectory(silent = true)
                 onSuccess()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = if (item is VfsPath.ICloud) {
                     ICloudErrorMapper.userMessage(e, AppI18n.current()[Str.RENAME_FAILED])

@@ -874,4 +874,582 @@ class ICloudPhotosAndSharedStreamsTest {
             cdnServer.stop(0)
         }
     }
+
+    @Test
+    fun sharedStreamsWebGetAssetsCloudKitRecordsPaginationSizesVideosTemplateUrlAndRefresh() = runBlocking {
+        val apiServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdnServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdnCookiesObserved = CopyOnWriteArrayList<String>()
+        val observedRanges = CopyOnWriteArrayList<Triple<String, String, Boolean>>()
+        val observedQueries = CopyOnWriteArrayList<String>()
+        val webAssetUrlsCalls = AtomicInteger(0)
+        val webStreamCalls = AtomicInteger(0)
+        val staleDownloadOnce = AtomicBoolean(true)
+        val webGetAssetsTotalCalls = AtomicInteger(0)
+
+        cdnServer.createContext("/") { ex ->
+            ex.requestHeaders.getFirst("Cookie")?.let { cdnCookiesObserved.add(it) }
+            val path = ex.requestURI.rawPath
+            if (path.contains("stale-photo-0") && staleDownloadOnce.compareAndSet(true, false)) {
+                ex.sendResponseHeaders(410, 0)
+                ex.responseBody.close()
+                return@createContext
+            }
+            val payload = when {
+                path.contains("vid-mp4") -> "SHARED-MP4-VIDEO-BYTES".toByteArray()
+                path.contains("vid-poster") -> "SHARED-VIDEO-POSTER-JPEG".toByteArray()
+                path.contains("thumb-") -> "SHARED-THUMB-JPEG".toByteArray()
+                path.contains("fresh-photo-0") -> "SHARED-FRESH-PHOTO-0".toByteArray()
+                else -> "SHARED-PHOTO-BYTES-$path".toByteArray()
+            }
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+
+        val totalAssets = 125 // spans 2 pages: [0, 100) and [100, 200)
+        apiServer.createContext("/") { ex ->
+            val path = ex.requestURI.rawPath
+            val query = ex.requestURI.rawQuery.orEmpty()
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val cdnBase = "http://127.0.0.1:${cdnServer.address.port}"
+            val selfAlbumLoc = "http://127.0.0.1:${apiServer.address.port}/v2qTokenABC/sharedstreams/"
+
+            when {
+                path.endsWith("/private/zones/list") || path.endsWith("/shared/zones/list") -> {
+                    respondJson(ex, 200, """{"zones":[]}""")
+                }
+                path.endsWith("/sharedstreams/webgetalbumslist") -> {
+                    observedQueries.add(query)
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "rootctag": "rt-1",
+                          "albums": [
+                            {
+                              "albumguid": "ALBUM-UUID-1",
+                              "albumctag": "ctag-v1",
+                              "albumlocation": "$selfAlbumLoc",
+                              "ownerdsid": "888",
+                              "sharingtype": "owned",
+                              "attributes": {"name": "Family Real Album"}
+                            },
+                            {
+                              "albumguid": "ALBUM-EMPTY",
+                              "albumctag": "ctag-empty",
+                              "albumlocation": "$selfAlbumLoc",
+                              "ownerdsid": "888",
+                              "sharingtype": "owned",
+                              "attributes": {"name": "Empty Album"}
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                path.endsWith("/v2qTokenABC/sharedstreams/webgetassets") -> {
+                    observedQueries.add(query)
+                    val callNum = webGetAssetsTotalCalls.incrementAndGet()
+                    val reqObj = MiniJson.parse(body) as JsonValue.Obj
+                    val albumGuid = reqObj.str("albumguid").orEmpty()
+                    // Apple requires string offset & limit where limit is exclusive end index!
+                    val offsetStr = reqObj.str("offset")
+                    val limitStr = reqObj.str("limit")
+                    if (offsetStr == null || limitStr == null) {
+                        respondJson(ex, 400, """{"error":"offset and limit must be strings"}""")
+                        return@createContext
+                    }
+                    val start = offsetStr.toInt()
+                    val end = limitStr.toInt()
+                    if (end < start) {
+                        respondJson(ex, 500, """{"error":"limit < offset"}""")
+                        return@createContext
+                    }
+                    observedRanges.add(Triple(offsetStr, limitStr, reqObj.str("albumctag") != null))
+
+                    if (albumGuid == "ALBUM-EMPTY") {
+                        respondJson(ex, 200, """{"records":[]}""")
+                        return@createContext
+                    }
+
+                    val clampedEnd = minOf(end, totalAssets)
+                    val records = ArrayList<JsonValue>()
+                    // Emit CPLMaster records first (Apple's real response order), with cross-page master carry-over!
+                    for (i in start until clampedEnd) {
+                        val masterId = "M_$i"
+                        if (i == 0) {
+                            // Asset 0: resOriginalRes.size == 0 (real size in resOriginalFileSize!) + ${f} template URL!
+                            val origUrl = if (callNum <= 2) {
+                                "$cdnBase/B/stale-photo-0/\${f}?o=1"
+                            } else {
+                                "$cdnBase/B/fresh-photo-0/\${f}?o=2"
+                            }
+                            records.add(
+                                MiniJson.obj(
+                                    "recordName" to JsonValue.Str(masterId),
+                                    "recordType" to JsonValue.Str("CPLMaster"),
+                                    "fields" to MiniJson.obj(
+                                        "filenameEnc" to MiniJson.obj("value" to JsonValue.Str(b64("IMG_0000.JPG"))),
+                                        "originalCreationDate" to MiniJson.obj("value" to JsonValue.Num(1700000000000L)),
+                                        "resOriginalFileType" to MiniJson.obj("value" to JsonValue.Str("public.jpeg")),
+                                        "resOriginalFileSize" to MiniJson.obj("value" to JsonValue.Num(456789L)),
+                                        "resOriginalRes" to MiniJson.obj(
+                                            "value" to MiniJson.obj(
+                                                "size" to JsonValue.Num(0),
+                                                "fileChecksum" to JsonValue.Str("chk-0"),
+                                                "downloadURL" to JsonValue.Str(origUrl),
+                                            ),
+                                        ),
+                                        "resJPEGThumbRes" to MiniJson.obj(
+                                            "value" to MiniJson.obj(
+                                                "size" to JsonValue.Num(1234),
+                                                "downloadURL" to JsonValue.Str("$cdnBase/B/thumb-0/\${f}?t=1"),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            )
+                        } else if (i == 1) {
+                            // Asset 1: Video with resVidMedRes + resVidMedFileSize + JPEG poster (no resOriginalRes!)
+                            records.add(
+                                MiniJson.obj(
+                                    "recordName" to JsonValue.Str(masterId),
+                                    "recordType" to JsonValue.Str("CPLMaster"),
+                                    "fields" to MiniJson.obj(
+                                        "filenameEnc" to MiniJson.obj("value" to JsonValue.Str(b64("CLIP_0001.MOV"))),
+                                        "itemType" to MiniJson.obj("value" to JsonValue.Str("com.apple.quicktime-movie")),
+                                        "originalCreationDate" to MiniJson.obj("value" to JsonValue.Num(1700000005000L)),
+                                        "resVidMedFileSize" to MiniJson.obj("value" to JsonValue.Num(987654L)),
+                                        "resVidMedRes" to MiniJson.obj(
+                                            "value" to MiniJson.obj(
+                                                "size" to JsonValue.Num(0),
+                                                "downloadURL" to JsonValue.Str("$cdnBase/B/vid-mp4/\${f}?v=1"),
+                                            ),
+                                        ),
+                                        "resJPEGThumbRes" to MiniJson.obj(
+                                            "value" to MiniJson.obj(
+                                                "size" to JsonValue.Num(2222),
+                                                "downloadURL" to JsonValue.Str("$cdnBase/B/vid-poster/\${f}?p=1"),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            )
+                        } else if (i != 100) {
+                            records.add(
+                                MiniJson.obj(
+                                    "recordName" to JsonValue.Str(masterId),
+                                    "recordType" to JsonValue.Str("CPLMaster"),
+                                    "fields" to MiniJson.obj(
+                                        "filenameEnc" to MiniJson.obj("value" to JsonValue.Str(b64("IMG_%04d.JPG".format(i)))),
+                                        "resOriginalFileSize" to MiniJson.obj("value" to JsonValue.Num(1000L + i)),
+                                        "resOriginalRes" to MiniJson.obj(
+                                            "value" to MiniJson.obj(
+                                                "size" to JsonValue.Num(0),
+                                                "downloadURL" to JsonValue.Str("$cdnBase/B/photo-$i.jpg"),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    // Emit master M_100 at the end of page 0 to prove cross-page master carry-over into page 1!
+                    if (start == 0 && end >= 100) {
+                        records.add(
+                            MiniJson.obj(
+                                "recordName" to JsonValue.Str("M_100"),
+                                "recordType" to JsonValue.Str("CPLMaster"),
+                                "fields" to MiniJson.obj(
+                                    "filenameEnc" to MiniJson.obj("value" to JsonValue.Str(b64("CARRIED_0100.JPG"))),
+                                    "resOriginalFileSize" to MiniJson.obj("value" to JsonValue.Num(2048L)),
+                                    "resOriginalRes" to MiniJson.obj(
+                                        "value" to MiniJson.obj(
+                                            "size" to JsonValue.Num(0),
+                                            "downloadURL" to JsonValue.Str("$cdnBase/B/photo-100.jpg"),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                    // Emit CPLAsset records
+                    for (i in start until clampedEnd) {
+                        records.add(
+                            MiniJson.obj(
+                                "recordName" to JsonValue.Str("ASSET-$i"),
+                                "recordType" to JsonValue.Str("CPLAsset"),
+                                "fields" to MiniJson.obj(
+                                    "masterRef" to MiniJson.obj("value" to MiniJson.obj("recordName" to JsonValue.Str("M_$i"))),
+                                    "addedDate" to MiniJson.obj("value" to JsonValue.Num(1700000000000L + i * 1000L)),
+                                ),
+                            ),
+                        )
+                    }
+                    respondJson(ex, 200, MiniJson.stringify(MiniJson.obj("records" to JsonValue.Arr(records))))
+                }
+                path.endsWith("/webstream") -> {
+                    webStreamCalls.incrementAndGet()
+                    respondJson(ex, 400, "")
+                }
+                path.endsWith("/webasseturls") -> {
+                    webAssetUrlsCalls.incrementAndGet()
+                    respondJson(ex, 400, "")
+                }
+                else -> respondJson(ex, 404, "{}")
+            }
+        }
+
+        apiServer.start()
+        cdnServer.start()
+        try {
+            val apiBase = "http://127.0.0.1:${apiServer.address.port}"
+            val policy = ICloudHostPolicy(
+                allowInsecureLoopback = true,
+                contentOnlyLoopbackAuthorities = setOf("127.0.0.1:${cdnServer.address.port}"),
+            )
+            val bookmark = ICloudServerBookmark(id = "ic-ss-real", name = "iCloud", appleId = "r@icloud.com", dsid = "888")
+            val secrets = ICloudSessionSecrets(
+                trustToken = "tt",
+                cookies = mapOf("X-APPLE-WEBAUTH-TOKEN" to "secret_cookie"),
+                dsid = "888",
+                frameId = "frame-test-1",
+                webservicesJson = """
+                    {
+                      "ckdatabasews": {"url": "$apiBase/ck", "status": "active", "pcsRequired": false},
+                      "sharedstreams": {"url": "$apiBase", "status": "active", "pcsRequired": false}
+                    }
+                """.trimIndent(),
+            )
+            val secretStore = InMemoryICloudSecretStore().apply { save(bookmark.id, secrets) }
+            val ep = ICloudEndpoints(apiBase, "$apiBase/setup/ws/1", "$apiBase/auth", apiBase, ICLOUD_DOMAIN_GLOBAL)
+            val fs = ICloudFileSystem(
+                serverLookup = { if (it == bookmark.id) bookmark else null },
+                secretStore = secretStore,
+                httpFactory = { ICloudHttp(hostPolicy = policy) },
+                endpointsFactory = { ep },
+            )
+
+            val sharedAlbumsPath = VfsPath.ICloud(bookmark.id, "/$ICLOUD_ROOT_PHOTOS/$ICLOUD_PHOTOS_SHARED_ALBUMS")
+            val albums = fs.list(sharedAlbumsPath, includeHidden = true)
+            assertEquals(listOf("Family Real Album", "Empty Album"), albums.map { it.name })
+
+            // Empty album succeeds cleanly with zero items and zero soft error
+            val emptyItems = fs.list(albums[1].path, includeHidden = true)
+            assertTrue(emptyItems.isEmpty())
+            assertNull(fs.softNoticeFor(albums[1].path as VfsPath.ICloud))
+
+            // Real 125-item album paginates with string exclusive [offset, limit): ("0","100") then ("100","200")
+            val items = fs.list(albums[0].path, includeHidden = true)
+            assertEquals(125, items.size)
+            assertNull(fs.softNoticeFor(albums[0].path as VfsPath.ICloud))
+            assertEquals(0, webStreamCalls.get())
+            assertEquals(0, webAssetUrlsCalls.get())
+            assertTrue("Query params must include dsid & clientId", observedQueries.all { it.contains("dsid=888") && it.contains("clientId=auth-frame-test-1") })
+            assertTrue(
+                "webgetassets must paginate exclusive range [0,100) then [100,200): $observedRanges",
+                observedRanges.contains(Triple("0", "100", true)) && observedRanges.contains(Triple("100", "200", true)),
+            )
+
+            // Verify asset 0: Base64 filenameEnc, resOriginalFileSize fallback (not 0!), ${f} CDN thumb & 410 refresh via targeted webgetassets!
+            val photo0 = items[0]
+            assertEquals("IMG_0000.JPG", photo0.name)
+            assertEquals(456789L, photo0.size)
+            assertArrayEquals("SHARED-THUMB-JPEG".toByteArray(), fs.fetchThumbnailBytes(photo0.path as VfsPath.ICloud))
+            val refreshedBytes = fs.openInput(photo0.path).use { it.readBytes() }
+            assertArrayEquals("SHARED-FRESH-PHOTO-0".toByteArray(), refreshedBytes)
+            assertEquals("410 refresh must use webgetassets, NEVER webasseturls", 0, webAssetUrlsCalls.get())
+
+            // Verify asset 1 (video): resVidMedFileSize fallback, poster for thumb/preview, MP4 for stream/download!
+            val video1 = items[1]
+            assertEquals("CLIP_0001.MOV", video1.name)
+            assertEquals(987654L, video1.size)
+            assertArrayEquals("SHARED-VIDEO-POSTER-JPEG".toByteArray(), fs.fetchThumbnailBytes(video1.path as VfsPath.ICloud))
+            assertArrayEquals("SHARED-VIDEO-POSTER-JPEG".toByteArray(), fs.fetchPreviewBytes(video1.path as VfsPath.ICloud))
+            val streamUrl = fs.resolveStreamUrl(video1.path as VfsPath.ICloud)
+            assertNotNull(streamUrl)
+            assertTrue("Video stream URL must point to MP4 rendition: $streamUrl", streamUrl!!.contains("vid-mp4"))
+            val vidBytes = fs.openInput(video1.path).use { it.readBytes() }
+            assertArrayEquals("SHARED-MP4-VIDEO-BYTES".toByteArray(), vidBytes)
+
+            // Verify cross-page carried master at index 100
+            assertEquals("CARRIED_0100.JPG", items[100].name)
+            assertEquals(2048L, items[100].size)
+
+            assertTrue("ZERO cookies may ever hit CDN", cdnCookiesObserved.isEmpty())
+        } finally {
+            apiServer.stop(0)
+            cdnServer.stop(0)
+        }
+    }
+
+    @Test
+    fun sharedStreamsGetChangesAdaptiveBatchHalvingAndWebGetAssetsItems() = runBlocking {
+        val apiServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdnServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val observedBatchSizes = CopyOnWriteArrayList<Int>()
+
+        cdnServer.createContext("/") { ex ->
+            val bytes = "ADAPTIVE-PHOTO".toByteArray()
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+
+        apiServer.createContext("/") { ex ->
+            val path = ex.requestURI.rawPath
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val cdnBase = "http://127.0.0.1:${cdnServer.address.port}"
+            val selfLoc = "http://127.0.0.1:${apiServer.address.port}/tok99/sharedstreams/"
+            when {
+                path.endsWith("/sharedstreams/webgetalbumslist") -> respondJson(ex, 404, "{}")
+                path.endsWith("/sharedstreams/getchanges") -> {
+                    val albums = (1..6).joinToString(",") { i ->
+                        """{"albumguid":"g-$i","albumlocation":"$selfLoc"}"""
+                    }
+                    respondJson(ex, 200, """{"albums":[$albums]}""")
+                }
+                path.endsWith("/sharedstreams/webgetalbumview") -> {
+                    val guids = (MiniJson.parse(body) as JsonValue.Obj).arr("albumguids")?.items.orEmpty()
+                        .mapNotNull { (it as? JsonValue.Str)?.value }
+                    observedBatchSizes.add(guids.size)
+                    // Simulate Apple rejecting batches > 2 GUIDs to exercise adaptive halving!
+                    if (guids.size > 2) {
+                        respondJson(ex, 500, """{"error":"batch too large"}""")
+                        return@createContext
+                    }
+                    val entries = guids.joinToString(",") { g ->
+                        """{"albumguid":"$g","albumctag":"ct-$g","attributes":{"name":"Shared $g"}}"""
+                    }
+                    respondJson(ex, 200, """{"albums":[$entries]}""")
+                }
+                path.endsWith("/tok99/sharedstreams/webgetassets") -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {
+                              "recordName": "M1",
+                              "recordType": "CPLMaster",
+                              "fields": {
+                                "filenameEnc": {"type": "STRING", "value": "FROM_GETCHANGES.JPG"},
+                                "resOriginalFileSize": {"value": 14},
+                                "resOriginalRes": {"value": {"size": 0, "downloadURL": "$cdnBase/p1.jpg"}}
+                              }
+                            },
+                            {
+                              "recordName": "A1",
+                              "recordType": "CPLAsset",
+                              "fields": {
+                                "masterRef": {"value": {"recordName": "M1"}}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                else -> respondJson(ex, 404, "{}")
+            }
+        }
+
+        apiServer.start()
+        cdnServer.start()
+        try {
+            val apiBase = "http://127.0.0.1:${apiServer.address.port}"
+            val policy = ICloudHostPolicy(
+                allowInsecureLoopback = true,
+                contentOnlyLoopbackAuthorities = setOf("127.0.0.1:${cdnServer.address.port}"),
+            )
+            val bookmark = ICloudServerBookmark(id = "ic-ss-gc", name = "iCloud", appleId = "g@icloud.com", dsid = "888")
+            val secrets = ICloudSessionSecrets(
+                trustToken = "tt",
+                cookies = mapOf("X-APPLE-WEBAUTH-TOKEN" to "tok"),
+                dsid = "888",
+                webservicesJson = """{"sharedstreams":{"url":"$apiBase","status":"active","pcsRequired":false}}""",
+            )
+            val fs = ICloudFileSystem(
+                serverLookup = { if (it == bookmark.id) bookmark else null },
+                secretStore = InMemoryICloudSecretStore().apply { save(bookmark.id, secrets) },
+                httpFactory = { ICloudHttp(hostPolicy = policy) },
+                endpointsFactory = { ICloudEndpoints(apiBase, "$apiBase/setup/ws/1", "$apiBase/auth", apiBase, ICLOUD_DOMAIN_GLOBAL) },
+            )
+
+            val root = VfsPath.ICloud(bookmark.id, "/$ICLOUD_ROOT_PHOTOS/$ICLOUD_PHOTOS_SHARED_ALBUMS")
+            val albums = fs.list(root, includeHidden = true)
+            assertEquals(6, albums.size)
+            assertEquals("Shared g-1", albums.first().name)
+            assertTrue("Expected adaptive batch halving from 6 -> 3 -> (1,2): $observedBatchSizes", observedBatchSizes.contains(6) && observedBatchSizes.contains(3))
+
+            // Albums discovered via getchanges MUST still list items via webgetassets CloudKit records!
+            val items = fs.list(albums.first().path, includeHidden = true)
+            assertEquals(listOf("FROM_GETCHANGES.JPG"), items.map { it.name })
+            assertArrayEquals("ADAPTIVE-PHOTO".toByteArray(), fs.openInput(items.first().path).use { it.readBytes() })
+        } finally {
+            apiServer.stop(0)
+            cdnServer.stop(0)
+        }
+    }
+
+    @Test
+    fun sharedStreamsStaleCtagRetryDeletedFilterDuplicateRefreshAndVideoWithoutPoster() = runBlocking {
+        val apiServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdnServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val ctagRejectedCount = AtomicInteger(0)
+        val webGetAssetsWithoutCtagCount = AtomicInteger(0)
+
+        cdnServer.createContext("/") { ex ->
+            val path = ex.requestURI.rawPath
+            val data = "BYTES-$path".toByteArray()
+            ex.sendResponseHeaders(200, data.size.toLong())
+            ex.responseBody.use { it.write(data) }
+        }
+
+        apiServer.createContext("/") { ex ->
+            val path = ex.requestURI.rawPath
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val cdnBase = "http://127.0.0.1:${cdnServer.address.port}"
+            val selfLoc = "http://127.0.0.1:${apiServer.address.port}/tokEdge/sharedstreams/"
+            val wsLoc = "http://127.0.0.1:${apiServer.address.port}/tokWs/sharedstreams/"
+            when {
+                path.endsWith("/sharedstreams/webgetalbumslist") -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "albums": [
+                            {"albumguid":"g-edge","albumctag":"stale-ctag","albumlocation":"$selfLoc","attributes":{"name":"Edge Album"}},
+                            {"albumguid":"g-ws-vid","albumctag":"","albumlocation":"$wsLoc","attributes":{"name":"Ws Video Album"}}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                path.endsWith("/tokEdge/sharedstreams/webgetassets") -> {
+                    val reqObj = MiniJson.parse(body) as JsonValue.Obj
+                    if (reqObj.str("albumctag") == "stale-ctag") {
+                        ctagRejectedCount.incrementAndGet()
+                        respondJson(ex, 400, """{"error":"stale albumctag"}""")
+                        return@createContext
+                    }
+                    val call = webGetAssetsWithoutCtagCount.incrementAndGet()
+                    val urlSuffix = if (call == 1) "v1" else "v2"
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {"recordName":"M-A","recordType":"CPLMaster","fields":{"filenameEnc":{"type":"STRING","value":"DUP.JPG"},"resOriginalFileSize":{"value":10},"resOriginalRes":{"value":{"size":0,"downloadURL":"$cdnBase/dup-a-$urlSuffix.jpg"}}}},
+                            {"recordName":"M-B","recordType":"CPLMaster","fields":{"filenameEnc":{"type":"STRING","value":"DUP.JPG"},"resOriginalFileSize":{"value":10},"resOriginalRes":{"value":{"size":0,"downloadURL":"$cdnBase/dup-b-$urlSuffix.jpg"}}}},
+                            {"recordName":"M-DEL","recordType":"CPLMaster","fields":{"filenameEnc":{"type":"STRING","value":"DELETED.JPG"},"resOriginalFileSize":{"value":10},"resOriginalRes":{"value":{"size":0,"downloadURL":"$cdnBase/del.jpg"}}}},
+                            {"recordName":"A-11111111","recordType":"CPLAsset","fields":{"masterRef":{"value":{"recordName":"M-A"}}}},
+                            {"recordName":"A-22222222","recordType":"CPLAsset","fields":{"masterRef":{"value":{"recordName":"M-B"}}}},
+                            {"recordName":"A-DEL","recordType":"CPLAsset","fields":{"masterRef":{"value":{"recordName":"M-DEL"}},"isDeleted":{"value":1}}}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                path.endsWith("/tokWs/sharedstreams/webgetassets") -> {
+                    respondJson(ex, 404, """{"error":"force webstream fallback"}""")
+                }
+                path.endsWith("/tokWs/sharedstreams/webstream") -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "photos": [
+                            {
+                              "photoGuid": "vid-no-poster",
+                              "mediaAssetType": "video",
+                              "derivatives": {
+                                "720p": {"checksum": "chk-vid-720", "fileSize": 5000, "width": 1280, "height": 720},
+                                "360p": {"checksum": "chk-vid-360", "fileSize": 1000, "width": 640, "height": 360}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                path.endsWith("/tokWs/sharedstreams/webasseturls") -> {
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "locations": {"cdn": {"scheme": "http", "hosts": ["127.0.0.1:${cdnServer.address.port}"]}},
+                          "items": {
+                            "chk-vid-720": {"url_location": "cdn", "url_path": "/vid/movie720.mp4"},
+                            "chk-vid-360": {"url_location": "cdn", "url_path": "/vid/movie360.mp4"}
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                else -> respondJson(ex, 404, "{}")
+            }
+        }
+
+        apiServer.start()
+        cdnServer.start()
+        try {
+            var nowMs = 1_700_000_000_000L
+            val clock = com.minifile.explorer.core.model.Clock { nowMs }
+            val apiBase = "http://127.0.0.1:${apiServer.address.port}"
+            val policy = ICloudHostPolicy(
+                allowInsecureLoopback = true,
+                contentOnlyLoopbackAuthorities = setOf("127.0.0.1:${cdnServer.address.port}"),
+            )
+            val bookmark = ICloudServerBookmark(id = "ic-ss-edge", name = "iCloud", appleId = "e@icloud.com", dsid = "888")
+            val secrets = ICloudSessionSecrets(
+                trustToken = "tt",
+                cookies = mapOf("X-APPLE-WEBAUTH-TOKEN" to "tok"),
+                dsid = "888",
+                webservicesJson = """{"sharedstreams":{"url":"$apiBase","status":"active","pcsRequired":false}}""",
+            )
+            val fs = ICloudFileSystem(
+                serverLookup = { if (it == bookmark.id) bookmark else null },
+                secretStore = InMemoryICloudSecretStore().apply { save(bookmark.id, secrets) },
+                httpFactory = { ICloudHttp(hostPolicy = policy) },
+                endpointsFactory = { ICloudEndpoints(apiBase, "$apiBase/setup/ws/1", "$apiBase/auth", apiBase, ICLOUD_DOMAIN_GLOBAL) },
+                clock = clock,
+            )
+
+            val root = VfsPath.ICloud(bookmark.id, "/$ICLOUD_ROOT_PHOTOS/$ICLOUD_PHOTOS_SHARED_ALBUMS")
+            val albums = fs.list(root, includeHidden = true)
+
+            // 1. Stale albumctag triggers 1 automatic retry without albumctag; isDeleted filtered; duplicate filenames disambiguated
+            val edgeItems = fs.list(albums[0].path, includeHidden = true)
+            assertEquals(1, ctagRejectedCount.get())
+            assertEquals(listOf("DUP_A-111111.JPG", "DUP_A-222222.JPG"), edgeItems.map { it.name })
+
+            // Advance clock past 150-min TTL -> proactive refresh via targeted webgetassets updates URL & preserves disambiguated filename!
+            nowMs += 160L * 60_000L
+            val freshUrl = fs.resolveStreamUrl(edgeItems[0].path as VfsPath.ICloud)
+            assertNotNull(freshUrl)
+            assertTrue("Expected refreshed v2 URL after TTL expiry: $freshUrl", freshUrl!!.contains("dup-a-v2.jpg"))
+            // Cached list still resolves the same disambiguated path cleanly!
+            val stillThere = fs.stat(edgeItems[0].path)
+            assertEquals("DUP_A-111111.JPG", stillThere?.name)
+
+            // 2. WEBSTREAM video without PosterFrame must return null for thumbnail & preview (never MP4 stream!)
+            val wsItems = fs.list(albums[1].path, includeHidden = true)
+            assertEquals(1, wsItems.size)
+            val vidPath = wsItems.first().path as VfsPath.ICloud
+            assertNull("Video without PosterFrame must not return MP4 as thumbnail", fs.fetchThumbnailBytes(vidPath))
+            assertNull("Video without PosterFrame must not return MP4 as preview", fs.fetchPreviewBytes(vidPath))
+            val vidStream = fs.resolveStreamUrl(vidPath)
+            assertNotNull(vidStream)
+            assertTrue(vidStream!!.contains("movie720.mp4"))
+        } finally {
+            apiServer.stop(0)
+            cdnServer.stop(0)
+        }
+    }
 }
