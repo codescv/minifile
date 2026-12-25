@@ -20,10 +20,14 @@ import com.minifile.explorer.core.gallery.MediaKind
 import com.minifile.explorer.core.icloud.ICloudFileSystem
 import com.minifile.explorer.core.vfs.VfsPath
 import com.minifile.explorer.data.SafFileSystem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -49,6 +53,10 @@ class GalleryThumbnailCache(
 
     private val appContext = context.applicationContext
     private val decodeDispatcher = Dispatchers.IO.limitedParallelism(4)
+    private val icloudFetcher = ICloudThumbnailFetcher(
+        fetchBytes = { path, targetPx -> icloudFs?.fetchThumbnailBytes(path, targetPx) },
+        maxConcurrentFetches = ICLOUD_MAX_CONCURRENT_FETCHES,
+    )
     private val diskDir = File(appContext.cacheDir, "gallery_thumbs").apply { mkdirs() }
     private val diskLock = Any()
     private var diskTotalBytes: Long = -1L
@@ -75,10 +83,29 @@ class GalleryThumbnailCache(
         val key = cacheKey(item, clampedPx)
         memoryCache.get(key)?.let { return it }
 
+        val itemPath = item.path
+        if (itemPath is VfsPath.ICloud) {
+            val cached = withContext(decodeDispatcher) {
+                memoryCache.get(key)?.let { return@withContext it }
+                readFromDisk(key)?.also { memoryCache.put(key, it) }
+            }
+            if (cached != null) return cached
+
+            return icloudFetcher.fetchAndDecode(itemPath, clampedPx) { bytes ->
+                withContext(decodeDispatcher) {
+                    ensureActive()
+                    val bmp = decodeICloudThumbnailBytes(bytes, clampedPx) ?: return@withContext null
+                    memoryCache.put(key, bmp)
+                    writeToDisk(key, bmp)
+                    bmp
+                }
+            }
+        }
+
         return withContext(decodeDispatcher) {
             memoryCache.get(key)?.let { return@withContext it }
 
-            val useOwnDiskCache = item.storeId <= 0L || item.path is VfsPath.Saf || item.path is VfsPath.ICloud
+            val useOwnDiskCache = item.storeId <= 0L || itemPath is VfsPath.Saf
             if (useOwnDiskCache) {
                 readFromDisk(key)?.let { diskBmp ->
                     memoryCache.put(key, diskBmp)
@@ -99,25 +126,25 @@ class GalleryThumbnailCache(
      * Loads a higher-resolution display bitmap for the immersive Viewer (capped to <= [maxSidePx]
      * to stay well below OOM budgets). Applies EXIF orientation.
      */
-    suspend fun loadViewerBitmap(item: MediaItem, maxSidePx: Int = 2048): Bitmap? =
-        withContext(decodeDispatcher) {
-            if (item.kind == MediaKind.VIDEO) {
-                return@withContext loadThumbnail(item, targetPx = 512)
-            }
-            runCatching {
+    suspend fun loadViewerBitmap(item: MediaItem, maxSidePx: Int = 2048): Bitmap? {
+        if (item.kind == MediaKind.VIDEO) {
+            return loadThumbnail(item, targetPx = 512)
+        }
+        return withContext(decodeDispatcher) {
+            try {
                 when (val p = item.path) {
                     is VfsPath.Local -> {
                         val file = File(p.normalized)
-                        if (!file.isFile) return@runCatching null
+                        if (!file.isFile) return@withContext null
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeFile(file.absolutePath, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
                         val sample = computeViewerInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
                         val opts = BitmapFactory.Options().apply {
                             inSampleSize = sample
                             inPreferredConfig = Bitmap.Config.ARGB_8888
                         }
-                        val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+                        val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@withContext null
                         val exif = runCatching { ExifInterface(file.absolutePath) }.getOrNull()
                         val orientation = exif?.getAttributeInt(
                             ExifInterface.TAG_ORIENTATION,
@@ -132,7 +159,7 @@ class GalleryThumbnailCache(
                         appContext.contentResolver.openInputStream(uri)?.use {
                             BitmapFactory.decodeStream(it, null, bounds)
                         }
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
                         val sample = computeViewerInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
                         val opts = BitmapFactory.Options().apply {
                             inSampleSize = sample
@@ -140,7 +167,7 @@ class GalleryThumbnailCache(
                         }
                         val raw = appContext.contentResolver.openInputStream(uri)?.use {
                             BitmapFactory.decodeStream(it, null, opts)
-                        } ?: return@runCatching null
+                        } ?: return@withContext null
                         val orientation = runCatching {
                             appContext.contentResolver.openInputStream(uri)?.use { ins ->
                                 ExifInterface(ins).getAttributeInt(
@@ -153,29 +180,40 @@ class GalleryThumbnailCache(
                     }
 
                     is VfsPath.ICloud -> {
-                        val bytes = icloudFs?.fetchPreviewBytes(p, maxSidePx) ?: return@runCatching null
+                        val bytes = icloudFs?.fetchPreviewBytes(p, maxSidePx) ?: return@withContext null
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
                         val sample = computeViewerInSampleSize(bounds.outWidth, bounds.outHeight, maxSidePx)
                         val opts = BitmapFactory.Options().apply {
                             inSampleSize = sample
                             inPreferredConfig = Bitmap.Config.ARGB_8888
                         }
-                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
-                        val orientation = runCatching {
-                            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-                                ExifInterface.TAG_ORIENTATION,
-                                ExifInterface.ORIENTATION_NORMAL,
-                            )
-                        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-                        applyExifOrientation(raw, orientation)
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@withContext null
+                        applyExifOrientation(raw, readExifOrientation(bytes))
                     }
 
                     else -> null
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         }
+    }
+
+    private fun decodeICloudThumbnailBytes(bytes: ByteArray, targetPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        return applyExifOrientation(raw, readExifOrientation(bytes))
+    }
 
     private suspend fun decodeCancellable(item: MediaItem, targetPx: Int): Bitmap? =
         suspendCancellableCoroutine { cont ->
@@ -256,19 +294,6 @@ class GalleryThumbnailCache(
                         BitmapFactory.decodeStream(it, null, opts)
                     }
                 }
-            }
-
-            is VfsPath.ICloud -> {
-                val bytes = runBlocking { icloudFs?.fetchThumbnailBytes(p, targetPx) } ?: return null
-                if (signal.isCanceled) return null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             }
 
             else -> null
@@ -411,6 +436,20 @@ class GalleryThumbnailCache(
     companion object {
         private const val MAX_L1_BYTES = 48 * 1024 * 1024
         private const val MAX_DISK_BYTES = 64L * 1024L * 1024L
+        internal const val ICLOUD_MAX_CONCURRENT_FETCHES = 4
+
+        internal fun readExifOrientation(bytes: ByteArray): Int =
+            runCatching {
+                val parsed = ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+                if (parsed == ExifInterface.ORIENTATION_UNDEFINED) {
+                    ExifInterface.ORIENTATION_NORMAL
+                } else {
+                    parsed
+                }
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
         fun computeInSampleSize(width: Int, height: Int, targetPx: Int): Int {
             var sample = 1
@@ -459,7 +498,8 @@ class GalleryThumbnailCache(
                 else -> return src
             }
             return runCatching {
-                val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+                val rotated: Bitmap? = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+                if (rotated == null) return@runCatching src
                 if (rotated !== src) src.recycle()
                 rotated
             }.getOrDefault(src)
@@ -474,6 +514,51 @@ class GalleryThumbnailCache(
                     append("0123456789abcdef"[v and 0x0F])
                 }
             }
+        }
+    }
+}
+
+/**
+ * Pure-JVM, concurrency-bounded, cooperatively cancellable iCloud thumbnail fetcher used by
+ * [GalleryThumbnailCache].
+ *
+ * - Caps concurrent network fetches at [maxConcurrentFetches] (default 4) via [Semaphore] so
+ *   scrolling a gallery grid never floods unbounded `Dispatchers.IO`.
+ * - Avoids `runBlocking`, letting coroutine cancellation interrupt waiting on the semaphore AND
+ *   propagate directly into `ICloudHttp.fetchBytesCancellable` (`conn.disconnect()`).
+ * - Always rethrows [CancellationException] so callers (e.g. `MediaGridTile`) never misclassify
+ *   scroll-off cancellation as a permanent `loadFailed` error.
+ */
+internal class ICloudThumbnailFetcher(
+    private val fetchBytes: suspend (VfsPath.ICloud, Int) -> ByteArray?,
+    maxConcurrentFetches: Int = GalleryThumbnailCache.ICLOUD_MAX_CONCURRENT_FETCHES,
+) {
+    private val semaphore = Semaphore(maxConcurrentFetches.coerceAtLeast(1))
+
+    suspend fun fetch(path: VfsPath.ICloud, targetPx: Int): ByteArray? =
+        semaphore.withPermit {
+            try {
+                fetchBytes(path, targetPx)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+    suspend fun <T> fetchAndDecode(
+        path: VfsPath.ICloud,
+        targetPx: Int,
+        decode: suspend (ByteArray) -> T?,
+    ): T? {
+        val bytes = fetch(path, targetPx) ?: return null
+        currentCoroutineContext().ensureActive()
+        return try {
+            decode(bytes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
     }
 }

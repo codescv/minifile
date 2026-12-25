@@ -8,6 +8,7 @@ import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.PathUtils
 import com.minifile.explorer.core.vfs.VfsNode
 import com.minifile.explorer.core.vfs.VfsPath
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -1116,10 +1117,22 @@ class ICloudFileSystem(
     // =========================================================================
 
     suspend fun fetchThumbnailBytes(path: VfsPath.ICloud, maxPx: Int = 256): ByteArray? {
-        val handle = runCatching { getOrCreateHandle(path.serverId) }.getOrNull() ?: return null
+        val handle = try {
+            getOrCreateHandle(path.serverId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return null
+        }
         val segs = splitSegments(path.normalizedRemotePath)
         if (segs.size < 2 || segs[0] != ICLOUD_ROOT_PHOTOS) return null
-        val resolved = runCatching { resolvePhotosNode(handle, path, segs) }.getOrNull() ?: return null
+        val resolved = try {
+            resolvePhotosNode(handle, path, segs)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return null
+        } ?: return null
         return when (resolved) {
             is PhotosNodeResolution.Photo -> handle.photos.fetchThumbnailBytes(resolved.item)
             is PhotosNodeResolution.SharedAlbumFile -> handle.sharedStreams.fetchThumbnailBytes(resolved.item)
@@ -1128,12 +1141,24 @@ class ICloudFileSystem(
     }
 
     suspend fun fetchPreviewBytes(path: VfsPath.ICloud, maxPx: Int = 2048): ByteArray? {
-        val handle = runCatching { getOrCreateHandle(path.serverId) }.getOrNull() ?: return null
+        val handle = try {
+            getOrCreateHandle(path.serverId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            return null
+        }
         val segs = splitSegments(path.normalizedRemotePath)
         if (segs.size < 2) return null
         return when (segs[0]) {
             ICLOUD_ROOT_PHOTOS -> {
-                val resolved = runCatching { resolvePhotosNode(handle, path, segs) }.getOrNull() ?: return null
+                val resolved = try {
+                    resolvePhotosNode(handle, path, segs)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    return null
+                } ?: return null
                 when (resolved) {
                     is PhotosNodeResolution.Photo -> handle.photos.fetchPreviewBytes(resolved.item)
                     is PhotosNodeResolution.SharedAlbumFile -> handle.sharedStreams.fetchPreviewBytes(resolved.item)
@@ -1143,8 +1168,20 @@ class ICloudFileSystem(
             ICLOUD_ROOT_DRIVE -> {
                 val item = resolveDriveItem(handle, segs) ?: return null
                 if (item.isFolder || item.size <= 0L || item.size > 32L * 1024L * 1024L) return null
-                val url = runCatching { handle.drive.getDownloadUrl(item.drivewsid) }.getOrNull() ?: return null
-                runCatching { handle.session.http.fetchBytesCancellable(url, maxBytes = 32 * 1024 * 1024) }.getOrNull()
+                val url = try {
+                    handle.drive.getDownloadUrl(item.drivewsid)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    return null
+                }
+                try {
+                    handle.session.http.fetchBytesCancellable(url, maxBytes = 32 * 1024 * 1024)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
             }
             else -> null
         }

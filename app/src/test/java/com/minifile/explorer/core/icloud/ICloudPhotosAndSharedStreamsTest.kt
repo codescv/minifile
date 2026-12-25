@@ -1452,4 +1452,369 @@ class ICloudPhotosAndSharedStreamsTest {
             cdnServer.stop(0)
         }
     }
+
+    @Test
+    fun editedPhotoDualRecordLookupPreviewFallbackAndVideoNeverFetchesVideoPayloads() = runBlocking {
+        val apiServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdnServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val observedLookups = CopyOnWriteArrayList<List<String>>()
+        val observedCdnPaths = CopyOnWriteArrayList<String>()
+        val cdnCookiesObserved = CopyOnWriteArrayList<String>()
+
+        cdnServer.createContext("/") { ex ->
+            ex.requestHeaders.getFirst("Cookie")?.let { cdnCookiesObserved.add(it) }
+            val path = ex.requestURI.rawPath
+            observedCdnPaths.add(path)
+            when (path) {
+                "/expired/edited-thumb-403.jpg" -> {
+                    ex.sendResponseHeaders(403, 0)
+                    ex.responseBody.close()
+                }
+                "/expired/video-thumb-410.jpg",
+                "/expired/video-preview-410.jpg",
+                -> {
+                    ex.sendResponseHeaders(410, 0)
+                    ex.responseBody.close()
+                }
+                "/fresh/master-thumb-for-edited.jpg" -> {
+                    val data = "FRESH-MASTER-THUMB-FOR-EDITED".toByteArray()
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.use { it.write(data) }
+                }
+                "/fresh/asset-med-for-normal.jpg" -> {
+                    val data = "FRESH-ASSET-MED-THUMB".toByteArray()
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.use { it.write(data) }
+                }
+                "/preview/fallback-only.jpg" -> {
+                    val data = "PREVIEW-FALLBACK-THUMB".toByteArray()
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.use { it.write(data) }
+                }
+                "/fresh/photo-orig-preview.heic" -> {
+                    val data = "NON-VIDEO-PHOTO-ORIG-PREVIEW".toByteArray()
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.use { it.write(data) }
+                }
+                "/video/full-movie.mov",
+                "/video/edited-movie.mov",
+                "/video/live-compl.mov",
+                -> {
+                    val data = "MUST-NEVER-BE-FETCHED-AS-THUMB-OR-PREVIEW".toByteArray()
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.use { it.write(data) }
+                }
+                else -> {
+                    ex.sendResponseHeaders(404, 0)
+                    ex.responseBody.close()
+                }
+            }
+        }
+
+        apiServer.createContext("/") { ex ->
+            val path = ex.requestURI.rawPath
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            val cdnBase = "http://127.0.0.1:${cdnServer.address.port}"
+            if (!path.endsWith("/records/lookup")) {
+                respondJson(ex, 404, "{}")
+                return@createContext
+            }
+            val reqObj = MiniJson.parse(body) as JsonValue.Obj
+            val recNames = reqObj.arr("records")?.items.orEmpty()
+                .mapNotNull { (it as? JsonValue.Obj)?.str("recordName") }
+            observedLookups.add(recNames)
+
+            when {
+                "A_EDITED" in recNames -> {
+                    // CPLAsset only has resJPEGFullRes; CPLMaster holds resJPEGThumbRes!
+                    // Dual-record lookup must query [M_EDITED, A_EDITED] and pick resJPEGThumbRes
+                    // across both returned records before falling down to resJPEGFullRes.
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {
+                              "recordName": "A_EDITED",
+                              "recordType": "CPLAsset",
+                              "fields": {
+                                "resJPEGFullRes": {"value": {"size": 4096, "downloadURL": "$cdnBase/edited/full-should-not-win-over-thumb.jpg"}}
+                              }
+                            },
+                            {
+                              "recordName": "M_EDITED",
+                              "recordType": "CPLMaster",
+                              "fields": {
+                                "resJPEGThumbRes": {"value": {"size": 128, "downloadURL": "$cdnBase/fresh/master-thumb-for-edited.jpg"}}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                "M_ASSET_MED" in recNames -> {
+                    // Master has no JPEG renditions (only resOriginalRes); CPLAsset holds resJPEGMedRes!
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {
+                              "recordName": "M_ASSET_MED",
+                              "recordType": "CPLMaster",
+                              "fields": {
+                                "resOriginalRes": {"value": {"size": 5000000, "downloadURL": "$cdnBase/orig/not-thumb.heic"}}
+                              }
+                            },
+                            {
+                              "recordName": "A_ASSET_MED",
+                              "recordType": "CPLAsset",
+                              "fields": {
+                                "resJPEGMedRes": {"value": {"size": 512, "downloadURL": "$cdnBase/fresh/asset-med-for-normal.jpg"}}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                "M_VIDEO" in recNames -> {
+                    // Video records contain ONLY video renditions (resOriginalRes, resVidFullRes, resOriginalVidComplRes)
+                    // and zero JPEG renditions.
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {
+                              "recordName": "M_VIDEO",
+                              "recordType": "CPLMaster",
+                              "fields": {
+                                "resOriginalRes": {"value": {"size": 45000000, "downloadURL": "$cdnBase/video/full-movie.mov"}},
+                                "resOriginalVidComplRes": {"value": {"size": 3000000, "downloadURL": "$cdnBase/video/live-compl.mov"}}
+                              }
+                            },
+                            {
+                              "recordName": "A_VIDEO",
+                              "recordType": "CPLAsset",
+                              "fields": {
+                                "resVidFullRes": {"value": {"size": 42000000, "downloadURL": "$cdnBase/video/edited-movie.mov"}}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                "M_PHOTO_ORIG_ONLY" in recNames -> {
+                    // Non-video photo with no JPEG renditions — preview may still fall back to resOriginalRes.
+                    respondJson(
+                        ex,
+                        200,
+                        """
+                        {
+                          "records": [
+                            {
+                              "recordName": "M_PHOTO_ORIG_ONLY",
+                              "recordType": "CPLMaster",
+                              "fields": {
+                                "resOriginalRes": {"value": {"size": 2048, "downloadURL": "$cdnBase/fresh/photo-orig-preview.heic"}}
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                else -> respondJson(ex, 200, """{"records":[]}""")
+            }
+        }
+
+        apiServer.start()
+        cdnServer.start()
+        try {
+            val apiBase = "http://127.0.0.1:${apiServer.address.port}"
+            val cdnBase = "http://127.0.0.1:${cdnServer.address.port}"
+            val policy = ICloudHostPolicy(
+                allowInsecureLoopback = true,
+                contentOnlyLoopbackAuthorities = setOf("127.0.0.1:${cdnServer.address.port}"),
+            )
+            val session = ICloudSessionClient(
+                http = ICloudHttp(hostPolicy = policy, baseBackoffMs = 1L, maxJitterMs = 0L),
+                initialEndpoints = ICloudEndpoints(apiBase, "$apiBase/setup/ws/1", "$apiBase/auth", apiBase, ICLOUD_DOMAIN_GLOBAL),
+            ).apply {
+                restoreFromSecrets(
+                    ICloudSessionSecrets(
+                        trustToken = "tt",
+                        cookies = mapOf("X-APPLE-WEBAUTH-TOKEN" to "FAKE-APPLE-TOKEN-123"),
+                        dsid = "777",
+                        webservicesJson = """{"ckdatabasews":{"url":"$apiBase/ck","status":"active","pcsRequired":false}}""",
+                    ),
+                )
+            }
+            val client = ICloudPhotosClient(session)
+            val zone = ICloudPhotoZone("PrimarySync", "private")
+
+            // 1. Edited photo (recordName=A_EDITED, masterRecordName=M_EDITED, assetRecordName=A_EDITED):
+            //    Expired 403 thumb triggers dual-record lookup ["M_EDITED", "A_EDITED"] and finds
+            //    resJPEGThumbRes on CPLMaster before resJPEGFullRes on CPLAsset.
+            val editedPhoto = ICloudPhotoItem(
+                recordName = "A_EDITED",
+                assetRecordName = "A_EDITED",
+                masterRecordName = "M_EDITED",
+                filename = "IMG_0001-edited.jpg",
+                size = 4096L,
+                assetDateMs = 1L,
+                addedDateMs = 1L,
+                width = 1000,
+                height = 1000,
+                resourceKey = "resJPEGFullRes",
+                zone = zone,
+                thumbnailUrl = "$cdnBase/expired/edited-thumb-403.jpg",
+                previewUrl = null,
+                mimeType = "image/jpeg",
+            )
+            assertArrayEquals(
+                "FRESH-MASTER-THUMB-FOR-EDITED".toByteArray(),
+                client.fetchThumbnailBytes(editedPhoto),
+            )
+            assertEquals(listOf("M_EDITED", "A_EDITED"), observedLookups.first())
+
+            // 2. Blank/whitespace thumbnailUrl falls back to previewUrl without extra records/lookup.
+            val lookupsBeforePreviewFallback = observedLookups.size
+            val previewOnlyPhoto = ICloudPhotoItem(
+                recordName = "M_PREV",
+                assetRecordName = "A_PREV",
+                masterRecordName = "M_PREV",
+                filename = "PREVIEW_ONLY.JPG",
+                size = 1024L,
+                assetDateMs = 1L,
+                addedDateMs = 1L,
+                width = 800,
+                height = 600,
+                resourceKey = "resOriginalRes",
+                zone = zone,
+                thumbnailUrl = "   ",
+                previewUrl = "$cdnBase/preview/fallback-only.jpg",
+                mimeType = "image/jpeg",
+            )
+            assertArrayEquals(
+                "PREVIEW-FALLBACK-THUMB".toByteArray(),
+                client.fetchThumbnailBytes(previewOnlyPhoto),
+            )
+            assertEquals(
+                "thumbnailUrl-blank -> previewUrl fallback must not trigger records/lookup when previewUrl is valid",
+                lookupsBeforePreviewFallback,
+                observedLookups.size,
+            )
+
+            // 3. Missing both thumbnailUrl & previewUrl resolves CPLAsset resJPEGMedRes via dual-record lookup.
+            val assetMedPhoto = ICloudPhotoItem(
+                recordName = "M_ASSET_MED",
+                assetRecordName = "A_ASSET_MED",
+                masterRecordName = "M_ASSET_MED",
+                filename = "ASSET_MED.HEIC",
+                size = 5000000L,
+                assetDateMs = 1L,
+                addedDateMs = 1L,
+                width = 4000,
+                height = 3000,
+                resourceKey = "resOriginalRes",
+                zone = zone,
+                thumbnailUrl = null,
+                previewUrl = "",
+                mimeType = "image/heic",
+            )
+            assertArrayEquals(
+                "FRESH-ASSET-MED-THUMB".toByteArray(),
+                client.fetchThumbnailBytes(assetMedPhoto),
+            )
+            assertTrue(observedLookups.any { it == listOf("M_ASSET_MED", "A_ASSET_MED") })
+
+            // 4. Video items (primary MOV, Live Photo MOV companion, edited video) NEVER fetch
+            //    resOriginalRes / resVidFullRes / resOriginalVidComplRes in fetchThumbnailBytes or fetchPreviewBytes!
+            val primaryVideoExpired = ICloudPhotoItem(
+                recordName = "M_VIDEO",
+                assetRecordName = "A_VIDEO",
+                masterRecordName = "M_VIDEO",
+                filename = "MOVIE.MOV",
+                size = 45_000_000L,
+                assetDateMs = 1L,
+                addedDateMs = 1L,
+                width = 1920,
+                height = 1080,
+                resourceKey = "resOriginalRes",
+                zone = zone,
+                thumbnailUrl = "$cdnBase/expired/video-thumb-410.jpg",
+                previewUrl = "$cdnBase/expired/video-preview-410.jpg",
+                mimeType = "video/quicktime",
+            )
+            assertNull("Expired video thumbnail must return null without downloading video", client.fetchThumbnailBytes(primaryVideoExpired))
+            assertNull("Expired video preview must return null without downloading video", client.fetchPreviewBytes(primaryVideoExpired))
+
+            val videoNoUrls = primaryVideoExpired.copy(thumbnailUrl = null, previewUrl = null)
+            assertNull("Missing-URL video thumbnail must return null without downloading video", client.fetchThumbnailBytes(videoNoUrls))
+            assertNull("Missing-URL video preview must return null without downloading video", client.fetchPreviewBytes(videoNoUrls))
+
+            val editedVideo = primaryVideoExpired.copy(
+                recordName = "A_VIDEO",
+                filename = "MOVIE-edited.mov",
+                resourceKey = "resVidFullRes",
+                thumbnailUrl = null,
+                previewUrl = null,
+            )
+            assertNull("Edited video thumbnail must never fetch resVidFullRes", client.fetchThumbnailBytes(editedVideo))
+            assertNull("Edited video preview must never fetch resVidFullRes", client.fetchPreviewBytes(editedVideo))
+
+            val liveCompanion = primaryVideoExpired.copy(
+                filename = "LIVE.MOV",
+                resourceKey = "resOriginalVidComplRes",
+                thumbnailUrl = null,
+                previewUrl = null,
+                mimeType = null,
+            )
+            assertNull("Live companion thumbnail must never fetch resOriginalVidComplRes", client.fetchThumbnailBytes(liveCompanion))
+            assertNull("Live companion preview must never fetch resOriginalVidComplRes", client.fetchPreviewBytes(liveCompanion))
+
+            assertTrue(
+                "Video thumbnail/preview must NEVER hit video CDN paths: $observedCdnPaths",
+                observedCdnPaths.none { it.startsWith("/video/") },
+            )
+            assertTrue("CDN requests must send zero cookies", cdnCookiesObserved.isEmpty())
+
+            // 5. Non-video photo preview still works when previewUrl is blank and only resOriginalRes exists.
+            val photoOrigOnly = ICloudPhotoItem(
+                recordName = "M_PHOTO_ORIG_ONLY",
+                assetRecordName = "A_PHOTO_ORIG_ONLY",
+                masterRecordName = "M_PHOTO_ORIG_ONLY",
+                filename = "STILL.HEIC",
+                size = 2048L,
+                assetDateMs = 1L,
+                addedDateMs = 1L,
+                width = 1200,
+                height = 900,
+                resourceKey = "resOriginalRes",
+                zone = zone,
+                thumbnailUrl = null,
+                previewUrl = null,
+                mimeType = "image/heic",
+            )
+            assertArrayEquals(
+                "NON-VIDEO-PHOTO-ORIG-PREVIEW".toByteArray(),
+                client.fetchPreviewBytes(photoOrigOnly),
+            )
+            // Thumbnail of that same photo (no JPEG renditions) must STILL refuse to download resOriginalRes!
+            assertNull(
+                "Photo thumbnail must NEVER download resOriginalRes when JPEG renditions are absent",
+                client.fetchThumbnailBytes(photoOrigOnly),
+            )
+        } finally {
+            apiServer.stop(0)
+            cdnServer.stop(0)
+        }
+    }
 }

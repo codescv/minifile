@@ -1,5 +1,6 @@
 package com.minifile.explorer.core.feedback
 
+import com.minifile.explorer.core.diag.DiagnosticLogRedactor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -227,5 +228,119 @@ class AgentFeedbackBuilderTest {
         )
         assertEquals("minifile: [v1.0.12] Legacy feedback line", built.subject)
         assertTrue(built.body.startsWith("Legacy feedback line\n\n---\n"))
+    }
+
+    @Test
+    fun build_redactsAppleCookiesSignedUrlsAndPasswordsAcrossSubjectBodyAndMailtoUri() {
+        val signedCdnUrl =
+            "https://cvws.icloud-content.com/B/FAKE_CDN_PATH/\${f}?o=FAKE_O&a=FAKE_A&k=FAKE_K&s=FAKE_S"
+        val rawTitle = "Thumb fail $signedCdnUrl X-APPLE-WEBAUTH-TOKEN=FAKE-APPLE-TOKEN-123"
+        val rawFeedback = buildString {
+            appendLine("Steps to reproduce with alice@example.com:")
+            appendLine("Cookie: X-APPLE-WEBAUTH-TOKEN=FAKE-COOKIE-VAL; DES0123456789abcdef=FAKE-DES-VAL; acn01=FAKE-ACN-VAL; aasp_1=FAKE-AASP-VAL")
+            appendLine("X-Apple-ID-Session-Id: FAKE-APPLE-SID-999")
+            appendLine("https://alice:FAKE-URL-PASS@dav.example.org/files?key=FAKE-QUERY-KEY")
+            appendLine("password=FAKE-PLAIN-PASS Authorization: Bearer FAKE-BEARER-TOKEN-999")
+            appendLine("URL: $signedCdnUrl")
+            append("Safe trailing note")
+        }
+
+        val built = AgentFeedbackBuilder.build(
+            recipientEmail = "agent@example.com",
+            feedbackText = rawFeedback,
+            metadata = sampleMetadata.copy(
+                extraContext = mapOf("Session" to "X-APPLE-WEBAUTH-TOKEN=FAKE-EXTRA-COOKIE"),
+            ),
+            title = rawTitle,
+        )
+
+        val rawQuery = URI(built.mailtoUri).rawSchemeSpecificPart.substringAfter('?')
+        val decodedParams = rawQuery.split('&').associate { part ->
+            val k = part.substringBefore('=')
+            val v = URLDecoder.decode(part.substringAfter('='), StandardCharsets.UTF_8.name())
+            k to v
+        }
+
+        val allSurfaces = listOf(
+            built.subject,
+            built.body,
+            built.mailtoUri,
+            decodedParams["subject"].orEmpty(),
+            decodedParams["body"].orEmpty(),
+        ).joinToString("\n")
+
+        val syntheticSecrets = listOf(
+            "FAKE_CDN_PATH",
+            "FAKE_O",
+            "FAKE_A",
+            "FAKE_K",
+            "FAKE_S",
+            "FAKE-APPLE-TOKEN-123",
+            "FAKE-COOKIE-VAL",
+            "FAKE-DES-VAL",
+            "FAKE-ACN-VAL",
+            "FAKE-AASP-VAL",
+            "FAKE-APPLE-SID-999",
+            "FAKE-URL-PASS",
+            "FAKE-QUERY-KEY",
+            "FAKE-PLAIN-PASS",
+            "FAKE-BEARER-TOKEN-999",
+            "FAKE-EXTRA-COOKIE",
+        )
+        for (secret in syntheticSecrets) {
+            assertFalse("Secret '$secret' leaked in AgentFeedbackBuilder output:\n$allSurfaces", allSurfaces.contains(secret))
+        }
+
+        assertTrue(built.subject.contains("https://cvws.icloud-content.com/<redacted>"))
+        assertTrue(built.body.contains("https://cvws.icloud-content.com/<redacted>"))
+        assertTrue(built.body.contains("X-APPLE-WEBAUTH-TOKEN=<redacted>"))
+        assertTrue(built.body.contains("password=<redacted>"))
+        assertTrue(built.body.contains("Safe trailing note"))
+        assertEquals(built.subject, decodedParams["subject"])
+        assertEquals(built.body, decodedParams["body"])
+    }
+
+    @Test
+    fun build_redactionIsIdempotentAndDoesNotMangleRedactedTokens() {
+        val rawTitle = "Fail https://cvws.icloud-content.com/B/FAKE/a.jpg X-APPLE-WEBAUTH-TOKEN=FAKE-1"
+        val rawFeedback =
+            "Cookie: X-APPLE-WEBAUTH-TOKEN=FAKE-COOKIE; acn01=FAKE-ACN\n" +
+                "password=FAKE-PASS token=<REDACTED> auth=<redacted>\n" +
+                "https://cvws.icloud-content.com/<REDACTED> safe line"
+
+        val builtFromRaw = AgentFeedbackBuilder.build(
+            recipientEmail = "agent@example.com",
+            feedbackText = rawFeedback,
+            metadata = sampleMetadata,
+            title = rawTitle,
+        )
+        val builtFromPreRedacted = AgentFeedbackBuilder.build(
+            recipientEmail = "agent@example.com",
+            feedbackText = DiagnosticLogRedactor.redact(rawFeedback),
+            metadata = sampleMetadata,
+            title = DiagnosticLogRedactor.redact(rawTitle),
+        )
+
+        assertEquals(builtFromRaw, builtFromPreRedacted)
+        assertEquals(builtFromRaw.subject, DiagnosticLogRedactor.redact(builtFromRaw.subject))
+        assertEquals(builtFromRaw.body, DiagnosticLogRedactor.redact(builtFromRaw.body))
+        assertTrue("Uppercase <REDACTED> token must not be mangled", builtFromRaw.body.contains("token=<REDACTED>"))
+        assertTrue("Lowercase <redacted> token must not be mangled", builtFromRaw.body.contains("auth=<redacted>"))
+        assertTrue(
+            "Pre-redacted CDN URL with <REDACTED> must not be mangled",
+            builtFromRaw.body.contains("https://cvws.icloud-content.com/<REDACTED>"),
+        )
+
+        // Even when summary exceeds MAX_SUMMARY_LENGTH, secrets are redacted BEFORE truncation.
+        val longSecretTitle = "a".repeat(60) + " X-APPLE-WEBAUTH-TOKEN=FAKE-LONG-SECRET-999"
+        val builtLong = AgentFeedbackBuilder.build(
+            recipientEmail = "agent@example.com",
+            feedbackText = "details",
+            metadata = sampleMetadata,
+            title = longSecretTitle,
+        )
+        assertFalse(builtLong.subject.contains("FAKE-LONG-SECRET-999"))
+        assertFalse(builtLong.body.contains("FAKE-LONG-SECRET-999"))
+        assertFalse(builtLong.mailtoUri.contains("FAKE-LONG-SECRET-999"))
     }
 }

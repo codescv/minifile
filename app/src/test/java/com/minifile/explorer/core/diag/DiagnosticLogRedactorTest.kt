@@ -155,4 +155,40 @@ class DiagnosticLogRedactorTest {
         assertEquals("""password="<redacted>" api_key='<redacted>' secret: '<redacted>' token='0123…'""",
             r("""password="hunter2" api_key='AKEY9999' secret: 'abc123' token='0123456789'"""))
     }
+
+    @Test
+    fun appleNamedCookiesAreRedactedAfterLiteralAndEscapedNewlinesWithoutFalsePositives() {
+        val cases = listOf(
+            "err\nX-APPLE-WEBAUTH-TOKEN=FAKE-APPLE-TOKEN-123\nsafe_tail" to
+                "err\nX-APPLE-WEBAUTH-TOKEN=<redacted>\nsafe_tail",
+            "err\nX-APPLE-WEBAUTH-PCS-Documents=\"v=2:t=FAKE-QUOTED\"\nsafe_tail" to
+                "err\nX-APPLE-WEBAUTH-PCS-Documents=<redacted>\nsafe_tail",
+            "err\nX_APPLE_WEB_KB-123=FAKE-KB-VAL\nsafe_tail" to
+                "err\nX_APPLE_WEB_KB-123=<redacted>\nsafe_tail",
+            "err\nDES0123456789abcdef=FAKE-DES-VAL\nsafe_tail" to
+                "err\nDES0123456789abcdef=<redacted>\nsafe_tail",
+            "err\nacn01=FAKE-ACN-VAL\nsafe_tail" to
+                "err\nacn01=<redacted>\nsafe_tail",
+            "err\naasp=FAKE-AASP-BARE\nsafe_tail" to
+                "err\naasp=<redacted>\nsafe_tail",
+            "err\naasp_zone1=FAKE-AASP-VAL\nsafe_tail" to
+                "err\naasp_zone1=<redacted>\nsafe_tail",
+        )
+        for ((input, expected) in cases) {
+            assertEquals("Raw newline Apple cookie leak on: $input", expected, r(input))
+            assertEquals("Raw newline idempotency failed on: $input", expected, r(expected))
+
+            val escapedIn = input.replace("\n", "\\n")
+            val escapedExpected = expected.replace("\n", "\\n")
+            assertEquals("Escaped-newline Apple cookie leak on: $escapedIn", escapedExpected, r(escapedIn))
+            assertEquals("Escaped-newline idempotency failed on: $escapedIn", escapedExpected, r(escapedExpected))
+        }
+
+        // Embedded identifier prefixes must not false-positive, and pre-redacted <REDACTED> stays intact.
+        assertEquals("myaasp=1 foo-acn01=2", r("myaasp=1 foo-acn01=2"))
+        assertEquals(
+            "X-APPLE-WEBAUTH-TOKEN=<REDACTED>\\ntoken=<REDACTED>\\nhttps://cvws.icloud-content.com/<REDACTED>",
+            r("X-APPLE-WEBAUTH-TOKEN=<REDACTED>\\ntoken=<REDACTED>\\nhttps://cvws.icloud-content.com/<REDACTED>"),
+        )
+    }
 }

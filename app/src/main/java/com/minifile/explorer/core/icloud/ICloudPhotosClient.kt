@@ -65,6 +65,18 @@ class ICloudPhotosClient(
         private const val ADJUST_SLOMO = "com.apple.video.slomo"
         private const val MAX_SPARSE_LOOKUP_BATCH = 50
         private const val MAX_SPARSE_DEPTH = 2
+        private val VIDEO_RESOURCE_KEYS = setOf(
+            "resOriginalVidComplRes",
+            "resVidFullRes",
+            "resVidMedRes",
+            "resVidSmallRes",
+        )
+        private val VIDEO_EXTENSIONS = setOf(
+            "mp4", "m4v", "mov", "3gp", "3gpp", "mkv", "webm", "avi", "ts", "m2v", "mpg", "mpeg",
+        )
+        private val DECODABLE_IMAGE_EXTENSIONS = setOf(
+            "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "avif",
+        )
 
         val SMART_ALBUM_ORDER = listOf("All Photos", "Favorites", "Videos", "Screenshots")
 
@@ -1276,8 +1288,13 @@ class ICloudPhotosClient(
             ?: throw IOException("iCloud Photos lookup missing downloadURL for ${item.resourceKey}")
 
     private suspend fun lookupResourceUrl(item: ICloudPhotoItem, vararg candidateKeys: String): String? {
+        val recordNames = listOf(item.masterRecordName, item.assetRecordName, item.recordName)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (recordNames.isEmpty()) return null
         val body = MiniJson.obj(
-            "records" to JsonValue.Arr(listOf(MiniJson.obj("recordName" to JsonValue.Str(item.recordName)))),
+            "records" to JsonValue.Arr(recordNames.map { MiniJson.obj("recordName" to JsonValue.Str(it)) }),
             "zoneID" to item.zone.toZoneIdJson(),
         )
         val resp = ckPost(item.zone.area, "records/lookup", body)
@@ -1287,16 +1304,60 @@ class ICloudPhotosClient(
         }
         val root = resp.parseJsonObjectOrNull()
             ?: throw IOException("Malformed iCloud Photos lookup JSON")
-        val firstRec = root.arr("records")?.items?.firstOrNull() as? JsonValue.Obj
-            ?: throw IOException("iCloud Photos lookup returned no records for ${item.recordName}")
-        val fields = firstRec.obj("fields") ?: return null
+        val records = root.arr("records")?.items
+            ?.mapNotNull { it as? JsonValue.Obj }
+            ?.filter { it.str("serverErrorCode").isNullOrBlank() }
+            .orEmpty()
+        if (records.isEmpty()) return null
+
+        val primaryRecName = item.recordName.trim()
+        val masterRecName = item.masterRecordName.trim()
+        val assetRecName = item.assetRecordName.trim()
+        val orderedFields = records
+            .sortedBy { rec ->
+                val name = rec.str("recordName").orEmpty().trim()
+                val type = rec.str("recordType").orEmpty()
+                when {
+                    primaryRecName.isNotEmpty() && name == primaryRecName -> 0
+                    (masterRecName.isNotEmpty() && name == masterRecName) || type == "CPLMaster" -> 1
+                    (assetRecName.isNotEmpty() && name == assetRecName) || type == "CPLAsset" -> 2
+                    else -> 3
+                }
+            }
+            .mapNotNull { it.obj("fields") }
+
         for (k in candidateKeys) {
-            val url = fields.obj(k)?.obj("value")?.str("downloadURL")?.takeIf { it.isNotBlank() }
-            if (url != null) {
-                return session.http.hostPolicy.validate(url).toASCIIString()
+            for (fields in orderedFields) {
+                val url = fields.obj(k)?.obj("value")?.str("downloadURL")?.trim()?.takeIf { it.isNotEmpty() }
+                if (url != null) {
+                    return session.http.hostPolicy.validate(url).toASCIIString()
+                }
             }
         }
         return null
+    }
+
+    private suspend fun lookupResourceUrlOrNull(item: ICloudPhotoItem, vararg candidateKeys: String): String? =
+        try {
+            lookupResourceUrl(item, *candidateKeys)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun isVideoOrNonImage(item: ICloudPhotoItem): Boolean {
+        if (item.resourceKey in VIDEO_RESOURCE_KEYS || item.resourceKey.startsWith("resVid", ignoreCase = true)) {
+            return true
+        }
+        val mime = item.mimeType?.lowercase(Locale.ROOT).orEmpty()
+        if (mime.startsWith("video/") || mime.startsWith("audio/")) return true
+        val ext = PathUtils.extensionOf(item.filename)
+        if (ext in VIDEO_EXTENSIONS) return true
+        if (mime.startsWith("image/") && mime != "image/svg+xml") return false
+        if (ext in DECODABLE_IMAGE_EXTENSIONS) return false
+        if (item.resourceKey.startsWith("resJPEG", ignoreCase = true)) return false
+        return true
     }
 
     fun openDownloadBlocking(item: ICloudPhotoItem, offset: Long = 0L): InputStream {
@@ -1356,28 +1417,56 @@ class ICloudPhotosClient(
     }
 
     suspend fun fetchThumbnailBytes(item: ICloudPhotoItem): ByteArray? {
-        val url = item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return null
+        val cachedUrl = item.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: item.previewUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cachedUrl == null) {
+            val freshUrl = lookupResourceUrlOrNull(
+                item,
+                "resJPEGThumbRes",
+                "resJPEGMedRes",
+                "resJPEGFullRes",
+            ) ?: return null
+            return fetchCdnBytesOnce(freshUrl, maxBytes = 4 * 1024 * 1024)
+        }
         return fetchCdnBytesWithExpiryRefresh(
-            initialUrl = url,
+            initialUrl = cachedUrl,
             maxBytes = 4 * 1024 * 1024,
             refreshUrl = {
-                lookupResourceUrl(item, "resJPEGThumbRes", "resJPEGMedRes", item.resourceKey)
+                lookupResourceUrl(item, "resJPEGThumbRes", "resJPEGMedRes", "resJPEGFullRes")
             },
         )
     }
 
     suspend fun fetchPreviewBytes(item: ICloudPhotoItem): ByteArray? {
-        val url = item.previewUrl?.takeIf { it.isNotBlank() }
-            ?: runCatching { lookupDownloadUrl(item) }.getOrNull()
-            ?: return null
+        val imageOnly = isVideoOrNonImage(item)
+        val previewKeys = if (imageOnly) {
+            arrayOf("resJPEGMedRes", "resJPEGFullRes", "resJPEGThumbRes")
+        } else {
+            arrayOf("resJPEGMedRes", "resJPEGFullRes", "resJPEGThumbRes", item.resourceKey)
+        }
+        val cachedUrl = item.previewUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (imageOnly) item.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() } else null
+        if (cachedUrl == null) {
+            val freshUrl = lookupResourceUrlOrNull(item, *previewKeys) ?: return null
+            return fetchCdnBytesOnce(freshUrl, maxBytes = 24 * 1024 * 1024)
+        }
         return fetchCdnBytesWithExpiryRefresh(
-            initialUrl = url,
+            initialUrl = cachedUrl,
             maxBytes = 24 * 1024 * 1024,
             refreshUrl = {
-                lookupResourceUrl(item, "resJPEGMedRes", "resJPEGFullRes", item.resourceKey)
+                lookupResourceUrl(item, *previewKeys)
             },
         )
     }
+
+    private suspend fun fetchCdnBytesOnce(url: String, maxBytes: Int): ByteArray? =
+        try {
+            session.http.fetchBytesCancellable(url, maxBytes = maxBytes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
 
     private suspend fun fetchCdnBytesWithExpiryRefresh(
         initialUrl: String,

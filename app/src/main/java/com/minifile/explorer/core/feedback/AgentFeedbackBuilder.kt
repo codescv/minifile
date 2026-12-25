@@ -1,5 +1,6 @@
 package com.minifile.explorer.core.feedback
 
+import com.minifile.explorer.core.diag.DiagnosticLogRedactor
 import com.minifile.explorer.core.i18n.AppI18n
 import com.minifile.explorer.core.i18n.AppStrings
 import com.minifile.explorer.core.i18n.ResolvedLanguage
@@ -260,26 +261,34 @@ object AgentFeedbackBuilder {
     ): BuiltAgentFeedback {
         val normalizedEmail = normalizeEmail(recipientEmail)
         require(isValidEmail(normalizedEmail)) { strings[Str.AGENT_FEEDBACK_INVALID_EMAIL_ERR] }
+        val redactedTitle = DiagnosticLogRedactor.redact(title)
+        val redactedSummary = summary?.let(DiagnosticLogRedactor::redact)
+        val redactedFeedbackText = DiagnosticLogRedactor.redact(feedbackText)
+        val redactedMetadata = if (metadata.extraContext.isEmpty()) {
+            metadata
+        } else {
+            metadata.copy(extraContext = metadata.extraContext.mapValues { (_, v) -> DiagnosticLogRedactor.redact(v) })
+        }
         val hasScreenshot = !screenshotName.isNullOrBlank()
-        val hasTitle = title.isNotBlank()
-        require(feedbackText.isNotBlank() || !summary.isNullOrBlank() || hasTitle || hasScreenshot) {
+        val hasTitle = redactedTitle.isNotBlank()
+        require(redactedFeedbackText.isNotBlank() || !redactedSummary.isNullOrBlank() || hasTitle || hasScreenshot) {
             strings[Str.AGENT_FEEDBACK_EMPTY_ERR]
         }
         // Subject summary priority: explicit title > legacy summary > first non-empty line of
         // feedbackText > localized image attachment label (image-only feedback) > default summary.
         val builtSubject = buildSubject(
-            versionName = metadata.versionName,
-            summary = if (hasTitle) title else summary,
-            fallbackBody = feedbackText,
+            versionName = redactedMetadata.versionName,
+            summary = if (hasTitle) redactedTitle else redactedSummary,
+            fallbackBody = redactedFeedbackText,
             hasScreenshot = hasScreenshot,
             screenshotSummary = strings[Str.AGENT_FEEDBACK_IMAGE_SUMMARY],
             strings = strings,
         )
         val builtBody = buildBody(
-            feedbackText = feedbackText,
-            metadata = metadata,
+            feedbackText = redactedFeedbackText,
+            metadata = redactedMetadata,
             screenshotName = screenshotName,
-            title = title,
+            title = redactedTitle,
             strings = strings,
         )
         val uri = buildMailtoUri(

@@ -84,7 +84,7 @@ object DiagnosticLogRedactor {
     )
 
     private val appleNamedCookies = Regex(
-        """\b(X-APPLE-WEBAUTH-[A-Z0-9_-]+|X_APPLE_[A-Z0-9_-]+|DES[0-9a-fA-F]{8,}|acn01|aasp(?:_[A-Za-z0-9_-]+)?)(=)(?!$REDACTED_LITERAL)("$JSON_STRING_BODY"|[^;\s"',}\\]*+(?:\\(?!n)[^;\s"',}\\]*+)*+)""",
+        """(?:(?<=\\n)|(?<![A-Za-z0-9_-]))(X-APPLE-WEBAUTH-[A-Z0-9_-]+|X_APPLE_[A-Z0-9_-]+|DES[0-9a-fA-F]{8,}|acn01|aasp(?:_[A-Za-z0-9_-]+)?)(=)(?!$REDACTED_LITERAL)("$JSON_STRING_BODY"|[^;\s"',}\\]*+(?:\\(?!n)[^;\s"',}\\]*+)*+)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -197,7 +197,7 @@ object DiagnosticLogRedactor {
     }
 
     private fun redactCookieHeaderBody(isSetCookie: Boolean, body: String): String {
-        if (body.isBlank() || body.trim() == REDACTED) return body
+        if (body.isBlank() || body.trim().equals(REDACTED, ignoreCase = true)) return body
         val parts = body.split(';')
         val out = ArrayList<String>(parts.size)
         for ((idx, rawPart) in parts.withIndex()) {
@@ -208,7 +208,7 @@ object DiagnosticLogRedactor {
             } else if (eq >= 0) {
                 val name = rawPart.substring(0, eq)
                 val value = rawPart.substring(eq + 1)
-                if (value.isBlank() || value.trim() == REDACTED) {
+                if (value.isBlank() || value.trim().equals(REDACTED, ignoreCase = true)) {
                     out.add(rawPart)
                 } else {
                     out.add("$name=$REDACTED")
@@ -226,7 +226,7 @@ object DiagnosticLogRedactor {
      */
     fun tokenPrefix(token: String?): String {
         if (token.isNullOrEmpty()) return ""
-        if (token == REDACTED) return token
+        if (token.equals(REDACTED, ignoreCase = true)) return token
         if (token.endsWith(ELLIPSIS) && token.length <= TOKEN_PREFIX_CHARS + ELLIPSIS.length) return token
         if (token.length <= TOKEN_PREFIX_CHARS) return ELLIPSIS
         return token.take(TOKEN_PREFIX_CHARS) + ELLIPSIS

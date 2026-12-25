@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.minifile.explorer.BuildConfig
 import com.minifile.explorer.core.diag.DiagnosticExport
+import com.minifile.explorer.core.diag.DiagnosticLogRedactor
 import com.minifile.explorer.core.feedback.AgentFeedbackBuilder
 import com.minifile.explorer.core.feedback.BuiltAgentFeedback
 import com.minifile.explorer.core.feedback.FeedbackEmailTargetResolver
@@ -925,20 +926,22 @@ fun ToolsScreen(
                                     androidRelease = Build.VERSION.RELEASE.orEmpty(),
                                     sdkInt = Build.VERSION.SDK_INT,
                                 )
+                                val redactedTitle = DiagnosticLogRedactor.redact(currentTitle)
+                                val redactedFeedback = DiagnosticLogRedactor.redact(currentFeedback)
                                 val built = AgentFeedbackBuilder.build(
                                     recipientEmail = targetEmail,
-                                    feedbackText = currentFeedback,
+                                    feedbackText = redactedFeedback,
                                     metadata = metadata,
                                     screenshotName = stagedScreenshot?.displayName,
-                                    title = currentTitle,
+                                    title = redactedTitle,
                                     strings = s,
                                 )
                                 val stagedLog = if (shouldAttachLogs) {
                                     runCatching {
                                         val (logName, logText) = diagnostics.buildFeedbackLogText(
                                             subject = built.subject,
-                                            userTitle = currentTitle,
-                                            userDescription = currentFeedback,
+                                            userTitle = redactedTitle,
+                                            userDescription = redactedFeedback,
                                         )
                                         withContext(Dispatchers.IO) {
                                             stageDiagnosticLogForShare(
