@@ -156,8 +156,12 @@ private class HttpStatusException(
  *
  * Security invariants:
  * - Enforces [FtpServerEngine.isAllowedClientAddress] LAN/loopback socket firewall on both peer and local endpoints.
+ * - Enforces pure-syntactic local `Host` validation (anti DNS-rebinding, `421 bad_host`, duplicate `Host` -> `400 bad_host`)
+ *   and same-origin `Origin` / `Sec-Fetch-Site` / `Referer` checks on mutating requests (`403 cross_origin`) before `100 Continue`.
  * - Enforces strict virtual path resolution via [FtpPathResolver] + `LocalFileSystem.isInside` canonical jail,
  *   explicitly rejecting `.` / `..` traversal segments, NUL bytes, backslashes, and out-of-root symlinks with `403`.
+ * - Emits `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` unconditionally, clickjacking headers
+ *   on `/` and `/browse`, and `Content-Security-Policy: sandbox` on `/raw` (excluding inline `application/pdf`).
  * - Enforces [HttpConfig.readOnly] on `POST /mkdir` and `POST /upload` with `403`.
  */
 /** Incoming `POST /api/peer/begin` offer handed to [HttpFileServerEngine]'s `peerBeginApprover`. */
@@ -560,6 +564,10 @@ class HttpFileServerEngine(
             val protocol = parts.getOrNull(2)?.uppercase(Locale.ROOT) ?: "HTTP/1.1"
 
             val headers = LinkedHashMap<String, String>()
+            var duplicateHost = false
+            var duplicateOrigin = false
+            var duplicateSecFetchSite = false
+            var duplicateReferer = false
             var headerError = false
             var headerCount = 0
             while (true) {
@@ -583,7 +591,15 @@ class HttpFileServerEngine(
                 if (colon > 0) {
                     val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
                     val value = line.substring(colon + 1).trim()
-                    headers[key] = value
+                    val prev = headers.put(key, value)
+                    if (prev != null) {
+                        when (key) {
+                            "host" -> duplicateHost = true
+                            "origin" -> duplicateOrigin = true
+                            "sec-fetch-site" -> duplicateSecFetchSite = true
+                            "referer" -> duplicateReferer = true
+                        }
+                    }
                 }
             }
             if (headerError) break
@@ -599,6 +615,10 @@ class HttpFileServerEngine(
                     method = method,
                     rawTarget = rawTarget,
                     headers = headers,
+                    duplicateHost = duplicateHost,
+                    duplicateOrigin = duplicateOrigin,
+                    duplicateSecFetchSite = duplicateSecFetchSite,
+                    duplicateReferer = duplicateReferer,
                     input = input,
                     output = output,
                     requestWantsClose = shouldClose,
@@ -616,6 +636,10 @@ class HttpFileServerEngine(
         method: String,
         rawTarget: String,
         headers: Map<String, String>,
+        duplicateHost: Boolean,
+        duplicateOrigin: Boolean,
+        duplicateSecFetchSite: Boolean,
+        duplicateReferer: Boolean,
         input: InputStream,
         output: OutputStream,
         requestWantsClose: Boolean,
@@ -626,6 +650,14 @@ class HttpFileServerEngine(
         val rawQuery = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
 
         try {
+            validateRequestSecurityHeaders(
+                method = method,
+                headers = headers,
+                duplicateHost = duplicateHost,
+                duplicateOrigin = duplicateOrigin,
+                duplicateSecFetchSite = duplicateSecFetchSite,
+                duplicateReferer = duplicateReferer,
+            )
             validateUriRoutePath(rawUriPath)
             val query = parseQueryString(rawQuery)
 
@@ -770,6 +802,10 @@ class HttpFileServerEngine(
             body = htmlBytes,
             headOnly = headOnly,
             closeConnection = closeConnection,
+            extraHeaders = listOf(
+                "X-Frame-Options" to "DENY",
+                "Content-Security-Policy" to "frame-ancestors 'none'",
+            ),
         )
         return !closeConnection
     }
@@ -797,6 +833,9 @@ class HttpFileServerEngine(
         val dispositionType = if (forceDownload) "attachment" else "inline"
         val dispositionHeader = buildContentDisposition(dispositionType, node.name)
         val contentType = resolveHttpContentType(node)
+        // Omit `CSP: sandbox` for inline PDF so built-in browser PDF viewers keep rendering cleanly.
+        val isInlinePdf = !forceDownload &&
+            contentType.substringBefore(';').trim().equals("application/pdf", ignoreCase = true)
 
         val rangeHeader = headers["range"]
         if (rangeHeader != null) {
@@ -821,19 +860,23 @@ class HttpFileServerEngine(
 
             val (start, end) = byteRange
             val sliceLength = end - start + 1L
+            val partialHeaders = ArrayList<Pair<String, String>>(7).apply {
+                add("Content-Type" to contentType)
+                add("Content-Length" to sliceLength.toString())
+                add("Content-Range" to "bytes $start-$end/$totalSize")
+                add("Accept-Ranges" to "bytes")
+                add("Content-Disposition" to dispositionHeader)
+                if (!isInlinePdf) {
+                    add("Content-Security-Policy" to "sandbox")
+                }
+                add("Connection" to if (closeConnection) "close" else "keep-alive")
+            }
             _events.tryEmit(HttpEvent.Request(clientIp, if (headOnly) "HEAD" else "GET", rawTarget, 206))
             writeHeaders(
                 out = output,
                 status = 206,
                 reason = "Partial Content",
-                headers = listOf(
-                    "Content-Type" to contentType,
-                    "Content-Length" to sliceLength.toString(),
-                    "Content-Range" to "bytes $start-$end/$totalSize",
-                    "Accept-Ranges" to "bytes",
-                    "Content-Disposition" to dispositionHeader,
-                    "Connection" to if (closeConnection) "close" else "keep-alive",
-                ),
+                headers = partialHeaders,
             )
             if (headOnly) {
                 output.flush()
@@ -858,18 +901,22 @@ class HttpFileServerEngine(
             return sent == sliceLength && !closeConnection
         }
 
+        val fullHeaders = ArrayList<Pair<String, String>>(6).apply {
+            add("Content-Type" to contentType)
+            add("Content-Length" to totalSize.toString())
+            add("Accept-Ranges" to "bytes")
+            add("Content-Disposition" to dispositionHeader)
+            if (!isInlinePdf) {
+                add("Content-Security-Policy" to "sandbox")
+            }
+            add("Connection" to if (closeConnection) "close" else "keep-alive")
+        }
         _events.tryEmit(HttpEvent.Request(clientIp, if (headOnly) "HEAD" else "GET", rawTarget, 200))
         writeHeaders(
             out = output,
             status = 200,
             reason = "OK",
-            headers = listOf(
-                "Content-Type" to contentType,
-                "Content-Length" to totalSize.toString(),
-                "Accept-Ranges" to "bytes",
-                "Content-Disposition" to dispositionHeader,
-                "Connection" to if (closeConnection) "close" else "keep-alive",
-            ),
+            headers = fullHeaders,
         )
         if (headOnly) {
             output.flush()
@@ -2177,6 +2224,46 @@ class HttpFileServerEngine(
         )
     }
 
+    private fun validateRequestSecurityHeaders(
+        method: String,
+        headers: Map<String, String>,
+        duplicateHost: Boolean,
+        duplicateOrigin: Boolean,
+        duplicateSecFetchSite: Boolean,
+        duplicateReferer: Boolean,
+    ) {
+        if (duplicateHost) {
+            throw HttpStatusException(400, "Bad Request", "Duplicate Host header", code = "bad_host")
+        }
+        val hostHeader = headers["host"]
+        if (hostHeader != null && !isLocalHostHeader(hostHeader)) {
+            throw HttpStatusException(421, "Misdirected Request", "Host header is not a local address", code = "bad_host")
+        }
+        if (duplicateOrigin || duplicateSecFetchSite) {
+            throw HttpStatusException(403, "Forbidden", "Duplicate origin security header", code = "cross_origin")
+        }
+        if (method !in SAFE_HTTP_METHODS) {
+            val secFetchSite = headers["sec-fetch-site"]?.lowercase(Locale.ROOT)
+            if (secFetchSite != null && secFetchSite != "same-origin" && secFetchSite != "none") {
+                throw HttpStatusException(403, "Forbidden", "Cross-site request rejected", code = "cross_origin")
+            }
+            val origin = headers["origin"]
+            if (origin != null) {
+                if (!isSameOrigin(origin, hostHeader)) {
+                    throw HttpStatusException(403, "Forbidden", "Cross-origin request rejected", code = "cross_origin")
+                }
+            } else {
+                if (duplicateReferer) {
+                    throw HttpStatusException(403, "Forbidden", "Duplicate Referer header", code = "cross_origin")
+                }
+                val referer = headers["referer"]
+                if (referer != null && !isSameOriginReferer(referer, hostHeader)) {
+                    throw HttpStatusException(403, "Forbidden", "Cross-origin referer rejected", code = "cross_origin")
+                }
+            }
+        }
+    }
+
     private fun validateUriRoutePath(rawUriPath: String) {
         if (rawUriPath.isEmpty() || !rawUriPath.startsWith("/")) {
             throw FtpAccessDeniedException("Invalid URI path")
@@ -2420,6 +2507,243 @@ class HttpFileServerEngine(
         private const val CANCELLED_TOMBSTONE_TTL_MS = 300_000L
         private const val MAX_CANCELLED_TOMBSTONES = 128
         private const val PEER_PROGRESS_STEP_BYTES = 256L * 1024L
+
+        private val SAFE_HTTP_METHODS = setOf("GET", "HEAD", "OPTIONS")
+
+        private val LOCAL_HOST_SUFFIXES = arrayOf(
+            ".local",
+            ".lan",
+            ".home",
+            ".internal",
+            ".localdomain",
+            ".home.arpa",
+            ".localhost",
+        )
+
+        private data class ParsedHostAuthority(
+            val normalizedHost: String,
+            val effectivePort: Int,
+            val isIpv4Literal: Boolean,
+            val isIpv6Literal: Boolean,
+        )
+
+        /**
+         * Pure-syntactic local `Host` validator (never triggers DNS resolution).
+         * Accepts IPv4 literals, bracketed IPv6 literals (including RFC 6874 zone IDs and IPv4-mapped IPv6),
+         * `localhost`, valid single-label RFC 1123 hostnames, and local domain suffixes; rejects public FQDNs.
+         */
+        internal fun isLocalHostHeader(host: String): Boolean {
+            val parsed = parseHostAuthority(host) ?: return false
+            if (parsed.isIpv4Literal || parsed.isIpv6Literal) return true
+            val bare = parsed.normalizedHost.removeSuffix(".")
+            if (bare == "localhost") return true
+            if (!bare.contains('.')) return true
+            return LOCAL_HOST_SUFFIXES.any { suffix -> bare.endsWith(suffix) }
+        }
+
+        /**
+         * Pure-syntactic same-origin check for plain HTTP (`http://` only).
+         * Compares normalized host (lowercased, `[...]` stripped on both sides, RFC 6874 `%25` zone normalized)
+         * and effective port (default 80).
+         */
+        internal fun isSameOrigin(origin: String, hostHeader: String?): Boolean {
+            if (hostHeader.isNullOrBlank()) return false
+            if (origin.isBlank() || origin.equals("null", ignoreCase = true)) return false
+            if (origin.length <= 7 || !origin.substring(0, 7).equals("http://", ignoreCase = true)) {
+                return false
+            }
+            val parsedOrigin = parseHostAuthority(origin.substring(7)) ?: return false
+            val parsedHost = parseHostAuthority(hostHeader) ?: return false
+            return parsedOrigin.normalizedHost == parsedHost.normalizedHost &&
+                parsedOrigin.effectivePort == parsedHost.effectivePort
+        }
+
+        private fun isSameOriginReferer(referer: String, hostHeader: String?): Boolean {
+            if (hostHeader.isNullOrBlank()) return false
+            if (referer.length <= 7 || !referer.substring(0, 7).equals("http://", ignoreCase = true)) {
+                return false
+            }
+            var end = referer.length
+            for (i in 7 until referer.length) {
+                val ch = referer[i]
+                if (ch == '/' || ch == '?' || ch == '#') {
+                    end = i
+                    break
+                }
+            }
+            return isSameOrigin(referer.substring(0, end), hostHeader)
+        }
+
+        private fun parseHostAuthority(raw: String): ParsedHostAuthority? {
+            if (raw.isEmpty()) return null
+            for (ch in raw) {
+                if (ch.code <= 0x20 || ch.code >= 0x7F) return null
+                if (ch == '@' || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == ',' || ch == ';') {
+                    return null
+                }
+            }
+            if (raw[0] == '[') {
+                val closeIdx = raw.indexOf(']')
+                if (closeIdx <= 1) return null
+                if (raw.indexOf('[', 1) >= 0 || raw.indexOf(']', closeIdx + 1) >= 0) return null
+                val inside = raw.substring(1, closeIdx)
+                val tail = raw.substring(closeIdx + 1)
+                val port = when {
+                    tail.isEmpty() -> 80
+                    tail[0] == ':' -> parseStrictPort(tail.substring(1)) ?: return null
+                    else -> return null
+                }
+                val normalizedIpv6 = parseAndNormalizeIpv6Literal(inside) ?: return null
+                return ParsedHostAuthority(
+                    normalizedHost = normalizedIpv6,
+                    effectivePort = port,
+                    isIpv4Literal = false,
+                    isIpv6Literal = true,
+                )
+            }
+
+            if (raw.contains('[') || raw.contains(']')) return null
+            val colonIdx = raw.indexOf(':')
+            val hostPart: String
+            val port: Int
+            if (colonIdx >= 0) {
+                if (raw.indexOf(':', colonIdx + 1) >= 0) return null
+                hostPart = raw.substring(0, colonIdx)
+                port = parseStrictPort(raw.substring(colonIdx + 1)) ?: return null
+            } else {
+                hostPart = raw
+                port = 80
+            }
+            if (hostPart.isEmpty()) return null
+
+            if (isValidIpv4Literal(hostPart)) {
+                return ParsedHostAuthority(
+                    normalizedHost = hostPart,
+                    effectivePort = port,
+                    isIpv4Literal = true,
+                    isIpv6Literal = false,
+                )
+            }
+
+            val lower = hostPart.lowercase(Locale.ROOT)
+            val bare = if (lower.endsWith('.')) lower.dropLast(1) else lower
+            if (bare.isEmpty() || bare.length > 253) return null
+            val labels = bare.split('.')
+            if (!labels.all(::isValidRfc1123Label)) return null
+            return ParsedHostAuthority(
+                normalizedHost = lower,
+                effectivePort = port,
+                isIpv4Literal = false,
+                isIpv6Literal = false,
+            )
+        }
+
+        private fun parseStrictPort(portStr: String): Int? {
+            if (portStr.isEmpty() || portStr.length > 5 || portStr[0] == '0') return null
+            for (ch in portStr) {
+                if (ch !in '0'..'9') return null
+            }
+            val port = portStr.toIntOrNull() ?: return null
+            return if (port in 1..65535) port else null
+        }
+
+        private fun isValidIpv4Literal(s: String): Boolean {
+            val parts = s.split('.')
+            if (parts.size != 4) return false
+            for (part in parts) {
+                if (part.isEmpty() || part.length > 3) return false
+                if (part.length > 1 && part[0] == '0') return false
+                var value = 0
+                for (ch in part) {
+                    if (ch !in '0'..'9') return false
+                    value = value * 10 + (ch - '0')
+                }
+                if (value > 255) return false
+            }
+            return true
+        }
+
+        private fun parseAndNormalizeIpv6Literal(raw: String): String? {
+            if (raw.isEmpty() || raw.length > 128) return null
+            val pctIdx = raw.indexOf('%')
+            val addrPart: String
+            val normalizedZone: String?
+            if (pctIdx >= 0) {
+                addrPart = raw.substring(0, pctIdx)
+                val rawZone = raw.substring(pctIdx + 1)
+                val zone = if (rawZone.startsWith("25")) rawZone.substring(2) else rawZone
+                if (zone.isEmpty() || zone.length > 64) return null
+                for (ch in zone) {
+                    val ok = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' ||
+                        ch == '_' || ch == '-' || ch == '.' || ch == '~'
+                    if (!ok) return null
+                }
+                normalizedZone = zone.lowercase(Locale.ROOT)
+            } else {
+                addrPart = raw
+                normalizedZone = null
+            }
+            if (!isValidIpv6AddressSyntax(addrPart)) return null
+            val lowerAddr = addrPart.lowercase(Locale.ROOT)
+            return if (normalizedZone != null) "$lowerAddr%$normalizedZone" else lowerAddr
+        }
+
+        private fun isValidIpv6AddressSyntax(addr: String): Boolean {
+            if (addr.isEmpty() || !addr.contains(':')) return false
+            val doubleColon = addr.indexOf("::")
+            if (doubleColon >= 0) {
+                if (addr.indexOf("::", doubleColon + 2) >= 0) return false
+                val leftStr = addr.substring(0, doubleColon)
+                val rightStr = addr.substring(doubleColon + 2)
+                if (leftStr.startsWith(':') || leftStr.endsWith(':')) return false
+                if (rightStr.startsWith(':') || rightStr.endsWith(':')) return false
+
+                val leftGroups = if (leftStr.isEmpty()) emptyList() else leftStr.split(':')
+                val rightGroups = if (rightStr.isEmpty()) emptyList() else rightStr.split(':')
+                if (!leftGroups.all(::isValidIpv6Hextet)) return false
+
+                val totalGroups = if (rightGroups.isNotEmpty() && rightGroups.last().contains('.')) {
+                    if (!isValidIpv4Literal(rightGroups.last())) return false
+                    if (!rightGroups.dropLast(1).all(::isValidIpv6Hextet)) return false
+                    leftGroups.size + (rightGroups.size - 1) + 2
+                } else {
+                    if (!rightGroups.all(::isValidIpv6Hextet)) return false
+                    leftGroups.size + rightGroups.size
+                }
+                return totalGroups < 8
+            } else {
+                if (addr.startsWith(':') || addr.endsWith(':')) return false
+                val groups = addr.split(':')
+                return if (groups.last().contains('.')) {
+                    groups.size == 7 &&
+                        groups.dropLast(1).all(::isValidIpv6Hextet) &&
+                        isValidIpv4Literal(groups.last())
+                } else {
+                    groups.size == 8 && groups.all(::isValidIpv6Hextet)
+                }
+            }
+        }
+
+        private fun isValidIpv6Hextet(group: String): Boolean {
+            if (group.length !in 1..4) return false
+            for (ch in group) {
+                val ok = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!ok) return false
+            }
+            return true
+        }
+
+        private fun isValidRfc1123Label(label: String): Boolean {
+            if (label.length !in 1..63) return false
+            val first = label.first()
+            val last = label.last()
+            if (first !in 'a'..'z' && first !in '0'..'9') return false
+            if (last !in 'a'..'z' && last !in '0'..'9') return false
+            for (ch in label) {
+                if (ch !in 'a'..'z' && ch !in '0'..'9' && ch != '-') return false
+            }
+            return true
+        }
 
         private val KNOWN_HTTP_ROUTES = setOf(
             "/",
@@ -2680,10 +3004,20 @@ class HttpFileServerEngine(
             reason: String,
             headers: List<Pair<String, String>>,
         ) {
-            val sb = StringBuilder(256)
+            val sb = StringBuilder(320)
             sb.append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            var hasContentTypeOptions = false
+            var hasReferrerPolicy = false
             for ((k, v) in headers) {
+                if (k.equals("X-Content-Type-Options", ignoreCase = true)) hasContentTypeOptions = true
+                if (k.equals("Referrer-Policy", ignoreCase = true)) hasReferrerPolicy = true
                 sb.append(k).append(": ").append(v).append("\r\n")
+            }
+            if (!hasContentTypeOptions) {
+                sb.append("X-Content-Type-Options: nosniff\r\n")
+            }
+            if (!hasReferrerPolicy) {
+                sb.append("Referrer-Policy: no-referrer\r\n")
             }
             sb.append("Date: ").append(httpDateNow()).append("\r\n\r\n")
             out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -2697,17 +3031,20 @@ class HttpFileServerEngine(
             body: ByteArray,
             headOnly: Boolean,
             closeConnection: Boolean,
+            extraHeaders: List<Pair<String, String>> = emptyList(),
         ) {
+            val respHeaders = ArrayList<Pair<String, String>>(4 + extraHeaders.size).apply {
+                add("Content-Type" to contentType)
+                add("Content-Length" to body.size.toString())
+                add("Cache-Control" to "no-store")
+                add("Connection" to if (closeConnection) "close" else "keep-alive")
+                addAll(extraHeaders)
+            }
             writeHeaders(
                 out = out,
                 status = status,
                 reason = reason,
-                headers = listOf(
-                    "Content-Type" to contentType,
-                    "Content-Length" to body.size.toString(),
-                    "Cache-Control" to "no-store",
-                    "Connection" to if (closeConnection) "close" else "keep-alive",
-                ),
+                headers = respHeaders,
             )
             if (!headOnly && body.isNotEmpty()) {
                 out.write(body)
