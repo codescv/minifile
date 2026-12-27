@@ -507,5 +507,5 @@ States: *Idle* (Check now) → *Checking* (spinner) → *Up to date* ("You're on
   - `minifile-companion-vX.Y.Z.zip` — the `companion/` tree (no tests/caches),
   - `SHA256SUMS.txt`.
 - `versionName` in `app/build.gradle.kts` and `__version__` in `companion/minifile_companion/__init__.py` **must equal the tag without `v`**; CI fails the release otherwise.
-- Release notes = the tag's annotated message / `CHANGELOG.md` section; the app displays `body`.
+- Release title/notes = clean version-only strings (`--title "$TAG" --notes "version ${TAG#v}"`, e.g. `v1.0.0` / `version 1.0.0`); use lightweight tags (`git tag "$TAG"`, never annotated tech notes) and keep only the 3 most recent GitHub Releases (pruning older releases & tags with `gh release delete <old_tag> --cleanup-tag --yes`). The app displays `body`.
 - Pre-releases (`prerelease: true`) are ignored by the app and companion unless the user enables *Include pre-releases* (Tools / `--pre`).
