@@ -39,3 +39,10 @@ node_modules/
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
+
+# iOS
+ios/build/
+ios/output/
+ios/DerivedData/
+ios/Config/Signing.local.xcconfig
+xcuserdata/

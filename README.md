@@ -166,6 +166,10 @@ Output APKs:
 - Debug: `app/build/outputs/apk/debug/app-debug.apk`
 - Release: `app/build/outputs/apk/release/app-release.apk`
 
+### iOS App (`ios/`)
+
+MiniFile ("Files") for iOS is a self-contained single-target SwiftUI Xcode project (Xcode 16+, Swift 5, iOS 17+) in [`ios/`](ios/README.md) with zero third-party dependencies. Open `ios/MiniFile.xcodeproj` on macOS (after copying `ios/Config/Signing.local.xcconfig.example` to `Signing.local.xcconfig`), or export a signed IPA with `APPLE_TEAM_ID=<TEAM_ID> ios/scripts/build-ipa.sh development`. iOS versions are tracked independently of Android in `ios/Config/MiniFile.xcconfig` and tagged `ios-vX.Y.Z`.
+
 ---
 
 ## Documentation
