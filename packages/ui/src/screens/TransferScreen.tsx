@@ -120,6 +120,7 @@ export function TransferScreen({ active }: { active: boolean }) {
   const fileSharingOn = Boolean(server?.httpRunning || server?.ftpRunning);
   const sharedReadOnly = settings.httpReadOnly || settings.ftpReadOnly;
   const headerBadge = nearbyHeaderStatus(ble, Boolean(server?.httpRunning), sharedReadOnly);
+  const localOnlyShareRoot = capabilities.platform === 'ios' || !capabilities.hasSafVolumeMount;
   const effectiveShareRoot = settings.httpRoot || settings.ftpRoot || primaryBasePath;
 
   const handleAddPeer = async () => {
@@ -133,6 +134,10 @@ export function TransferScreen({ active }: { active: boolean }) {
   };
 
   const applyShareRoot = async (rootPath: VfsPathString) => {
+    if (localOnlyShareRoot && !rootPath.startsWith('file://')) {
+      showSnackbar(t('unavailable'));
+      return;
+    }
     try {
       await updateSettings({ httpRoot: rootPath, ftpRoot: rootPath });
       setShareRootOpen(false);
@@ -563,7 +568,9 @@ export function TransferScreen({ active }: { active: boolean }) {
         ) : (
           <div className="mf-flex-col">
             {volumes
-              .filter((v) => v.rootPath)
+              .filter(
+                (v) => v.rootPath && (!localOnlyShareRoot || v.rootPath.startsWith('file://')),
+              )
               .map((vol) => (
                 <button
                   key={vol.id}
@@ -582,7 +589,7 @@ export function TransferScreen({ active }: { active: boolean }) {
                 </button>
               ))}
             {favorites
-              .filter((f) => f.isDirectory)
+              .filter((f) => f.isDirectory && (!localOnlyShareRoot || f.path.startsWith('file://')))
               .map((fav) => (
                 <button
                   key={fav.id}

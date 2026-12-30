@@ -227,13 +227,21 @@ export function StorageHomeScreen() {
         {settings.galleryShowRecentOnHome && (
           <RecentMediaStrip
             items={recentMedia}
-            onOpenItem={(_item, idx) =>
+            onOpenItem={(_item, idx) => {
+              const itemKinds: Record<string, 'IMAGE' | 'VIDEO'> = {};
+              const itemNames: Record<string, string> = {};
+              for (const m of recentMedia) {
+                itemKinds[m.path] = m.kind;
+                itemNames[m.path] = m.name;
+              }
               openOverlay({
                 kind: 'MEDIA_VIEWER',
                 paths: recentMedia.map((m) => m.path),
                 initialIndex: idx,
-              })
-            }
+                itemKinds,
+                itemNames,
+              });
+            }}
             onSeeAll={() => openGalleryLibrary({ kind: 'LIBRARY' })}
           />
         )}

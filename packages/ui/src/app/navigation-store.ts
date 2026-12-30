@@ -29,8 +29,15 @@ export type OverlayRoute =
       readonly kind: 'MEDIA_VIEWER';
       readonly paths: readonly VfsPathString[];
       readonly initialIndex: number;
+      readonly itemKinds?: Readonly<Record<string, 'IMAGE' | 'VIDEO'>>;
+      readonly itemNames?: Readonly<Record<string, string>>;
     }
-  | { readonly kind: 'MEDIA_EDITOR'; readonly path: VfsPathString };
+  | {
+      readonly kind: 'MEDIA_EDITOR';
+      readonly path: VfsPathString;
+      readonly mediaKind?: 'IMAGE' | 'VIDEO';
+      readonly displayName?: string;
+    };
 
 export interface ClipboardState {
   readonly items: readonly VfsPathString[];

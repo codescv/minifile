@@ -250,36 +250,62 @@ export function GalleryScreen({
     }
   };
 
-  const prepareIfNeeded = async (paths: readonly VfsPathString[], forceForPhotoKit: boolean) => {
-    const hasPhotoKitPaths = paths.some((p) => p.startsWith('ph:'));
-    const needsExport =
-      (forceForPhotoKit && hasPhotoKitPaths) ||
+  const prepareForAndroidOrSend = async (
+    paths: readonly VfsPathString[],
+    opts: { allowPhotoKitExport: boolean },
+  ) => {
+    // P0-1: On iOS, native shareItems & transfer handle `ph:` directly with user export settings.
+    // Only pre-export `ph:` when sending to a peer (sendPathsToPeer expects staged files).
+    const nonPhotoKit = paths.filter((p) => !p.startsWith('ph:'));
+    const hasPhotoKit = paths.length !== nonPhotoKit.length;
+    const exportPrefsActive =
       settings.galleryRemoveLocationOnExport ||
       settings.galleryExportFormat === 'MOST_COMPATIBLE' ||
       (capabilities.hasLivePhotoVideoOption && settings.galleryIncludeLivePhotoVideo);
-    if (!needsExport) return [...paths];
+
+    if (opts.allowPhotoKitExport) {
+      if (!hasPhotoKit && !exportPrefsActive) return [...paths];
+      const exported = await platform.gallery.prepareMediaForExport({
+        requestId: `exp-${Date.now()}`,
+        paths: [...paths],
+        format: settings.galleryExportFormat,
+        removeLocation: settings.galleryRemoveLocationOnExport,
+        includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
+      });
+      return exported.preparedPaths;
+    }
+
+    // Share path: keep iOS `ph:` paths untouched; export non-`ph:` items only when privacy/format options are active
+    const needsNonPhExport =
+      nonPhotoKit.length > 0 &&
+      (settings.galleryRemoveLocationOnExport ||
+        settings.galleryExportFormat === 'MOST_COMPATIBLE');
+    if (!needsNonPhExport) {
+      return [...paths];
+    }
     const exported = await platform.gallery.prepareMediaForExport({
       requestId: `exp-${Date.now()}`,
-      paths: [...paths],
+      paths: nonPhotoKit,
       format: settings.galleryExportFormat,
       removeLocation: settings.galleryRemoveLocationOnExport,
       includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
     });
-    return exported.preparedPaths;
+    if (!hasPhotoKit) return exported.preparedPaths;
+    let idx = 0;
+    return paths.map((p) => (p.startsWith('ph:') ? p : (exported.preparedPaths[idx++] ?? p)));
   };
 
-  const handleClipboardTransfer = async (mode: 'COPY' | 'MOVE') => {
-    try {
-      const prepared = await prepareIfNeeded(selectedArray, true);
-      putClipboard(prepared, mode);
-    } catch (err) {
-      handleBridgeError(err);
-    }
+  // P0-1 & P1-5: Copy/Cut ALWAYS puts original paths on clipboard (no export copy on Android Cut;
+  // iOS native `transfer` handles `ph:` PhotoKit items directly with export + scratch cleanup).
+  const handleClipboardTransfer = (mode: 'COPY' | 'MOVE') => {
+    putClipboard(selectedArray, mode);
   };
 
   const handleShare = async () => {
     try {
-      const pathsToShare = await prepareIfNeeded(selectedArray, true);
+      const pathsToShare = await prepareForAndroidOrSend(selectedArray, {
+        allowPhotoKitExport: false,
+      });
       await platform.vfs.shareItems({ paths: pathsToShare });
     } catch (err) {
       handleBridgeError(err);
@@ -288,7 +314,9 @@ export function GalleryScreen({
 
   const handleSend = async () => {
     try {
-      const pathsToSend = await prepareIfNeeded(selectedArray, true);
+      const pathsToSend = await prepareForAndroidOrSend(selectedArray, {
+        allowPhotoKitExport: true,
+      });
       setModals((m) => ({ ...m, sendToDevicePaths: pathsToSend }));
     } catch (err) {
       handleBridgeError(err);
@@ -603,14 +631,22 @@ export function GalleryScreen({
           selectionMode={selectionMode}
           onItemClick={(_item, flatIdx) => {
             const orderedPaths: string[] = [];
+            const itemKinds: Record<string, 'IMAGE' | 'VIDEO'> = {};
+            const itemNames: Record<string, string> = {};
             for (let i = 0; i < itemsByIndex.size; i++) {
               const it = itemsByIndex.get(i);
-              if (it) orderedPaths.push(it.path);
+              if (it) {
+                orderedPaths.push(it.path);
+                itemKinds[it.path] = it.kind;
+                itemNames[it.path] = it.name;
+              }
             }
             openOverlay({
               kind: 'MEDIA_VIEWER',
               paths: orderedPaths,
               initialIndex: Math.min(flatIdx, Math.max(0, orderedPaths.length - 1)),
+              itemKinds,
+              itemNames,
             });
           }}
           onToggleSelect={toggleSelect}
@@ -631,8 +667,8 @@ export function GalleryScreen({
 
       {selectionMode && (
         <SelectionBottomBar
-          onCopy={() => void handleClipboardTransfer('COPY')}
-          onCut={() => void handleClipboardTransfer('MOVE')}
+          onCopy={() => handleClipboardTransfer('COPY')}
+          onCut={() => handleClipboardTransfer('MOVE')}
           onDelete={handleDeleteClick}
           onSend={() => void handleSend()}
           onShare={() => void handleShare()}

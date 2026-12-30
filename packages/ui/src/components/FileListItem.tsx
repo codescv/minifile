@@ -45,6 +45,7 @@ export function FileListItem({
   const lpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const lpFiredAtRef = useRef<number>(0);
 
   const clearLongPress = () => {
     if (lpTimerRef.current) {
@@ -66,6 +67,7 @@ export function FileListItem({
       lpTimerRef.current = setTimeout(() => {
         lpTimerRef.current = null;
         suppressNextClickRef.current = true;
+        lpFiredAtRef.current = Date.now();
         onToggleSelect(false);
       }, LONG_PRESS_MS);
     },
@@ -110,6 +112,7 @@ export function FileListItem({
         onContextMenu={(e) => {
           e.preventDefault();
           clearLongPress();
+          if (Date.now() - lpFiredAtRef.current < 800) return;
           onToggleSelect(e.shiftKey);
         }}
         onKeyDown={(e) => {

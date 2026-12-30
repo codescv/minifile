@@ -1209,7 +1209,31 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       return { importedCount: 1 };
     },
     async stat({ path }) {
-      return { node: entries.get(path)?.node ?? null };
+      const direct = entries.get(path)?.node;
+      if (direct) return { node: direct };
+      if (path.startsWith('ph:')) {
+        const g = galleryItemsStore.find((it) => it.path === path);
+        if (g) {
+          return {
+            node: {
+              path: g.path,
+              name: g.name,
+              isDirectory: false,
+              size: g.sizeBytes,
+              lastModifiedMs: g.modifiedMs,
+              mimeType: g.mime,
+              isHidden: false,
+              canRead: true,
+              canWrite: g.canWrite,
+              isSymlink: false,
+              childCount: -1,
+              hasNomedia: false,
+              thumbToken: g.mediaId,
+            },
+          };
+        }
+      }
+      return { node: null };
     },
     async listDirectory(listOpts) {
       const dirEntry = entries.get(listOpts.path);
@@ -1339,14 +1363,28 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       const opId = genId('op');
       for (const src of items) {
         const entry = entries.get(src);
-        if (!entry) continue;
-        const target = joinVfsChild(destDir, entry.node.name);
-        entries.set(target, {
-          ...entry,
-          node: { ...entry.node, path: target, lastModifiedMs: Date.now() },
-        });
-        if (mode === 'MOVE' && target !== src) {
-          entries.delete(src);
+        if (entry) {
+          const target = joinVfsChild(destDir, entry.node.name);
+          entries.set(target, {
+            ...entry,
+            node: { ...entry.node, path: target, lastModifiedMs: Date.now() },
+          });
+          if (mode === 'MOVE' && target !== src) {
+            entries.delete(src);
+          }
+          continue;
+        }
+        if (src.startsWith('ph:')) {
+          const g = galleryItemsStore.find((it) => it.path === src);
+          if (g) {
+            const target = joinVfsChild(destDir, g.name);
+            registerNode(target, {
+              isDirectory: false,
+              size: g.sizeBytes,
+              mimeType: g.mime,
+              lastModifiedMs: Date.now(),
+            });
+          }
         }
       }
       vfsBus.emit('directoryInvalidated', { dirPath: destDir });
@@ -1663,12 +1701,14 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
 
     async createStreamUrl({ path, kind }) {
       const entry = entries.get(path);
-      const token = entry?.node.thumbToken ?? makeOpaqueToken(`${kind}:${path}`);
-      const mimeType = entry?.node.mimeType ?? guessMimeType(displayNameOfVfsPath(path));
-      const sizeBytes = Math.max(0, entry?.node.size ?? 0);
+      const galItem = !entry && path.startsWith('ph:') ? galleryItemsStore.find((g) => g.path === path) : undefined;
+      const name = entry?.node.name ?? galItem?.name ?? displayNameOfVfsPath(path);
+      const token = entry?.node.thumbToken ?? galItem?.mediaId ?? makeOpaqueToken(`${kind}:${path}`);
+      const mimeType = entry?.node.mimeType ?? galItem?.mime ?? guessMimeType(name);
+      const sizeBytes = Math.max(0, entry?.node.size ?? galItem?.sizeBytes ?? 0);
       const preview = buildMockMediaSvgDataUri(
         path,
-        displayNameOfVfsPath(path),
+        name,
         mimeType.startsWith('video/') ? 'VIDEO' : 'IMAGE',
       );
       mockTokenPreviewRegistry.set(token, preview);
@@ -2235,9 +2275,9 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       placeNames.set(clusterId, customName);
     },
     async probeImageEdit({ path }) {
-      const name = displayNameOfVfsPath(path);
-      const isHeic = name.toLowerCase().endsWith('.heic');
       const item = galleryItemsStore.find((g) => g.path === path);
+      const name = item?.name ?? displayNameOfVfsPath(path);
+      const isHeic = name.toLowerCase().endsWith('.heic');
       const existingRecipe = savedImageRecipes.get(path);
       return {
         width: item?.width ?? 4032,
@@ -2254,7 +2294,8 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       if (replaceOriginal) {
         savedImageRecipes.set(path, recipe);
       }
-      const base = displayNameOfVfsPath(path);
+      const item = galleryItemsStore.find((g) => g.path === path);
+      const base = item?.name ?? displayNameOfVfsPath(path);
       const fileName = replaceOriginal ? base : `edited_${base.replace(/\.heic$/i, '.jpg')}`;
       return {
         savedPath: path,
@@ -2263,11 +2304,12 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       };
     },
     async probeVideoEdit({ path }) {
-      const name = displayNameOfVfsPath(path);
+      const item = galleryItemsStore.find((g) => g.path === path);
+      const name = item?.name ?? displayNameOfVfsPath(path);
       return {
-        durationMs: 62_500,
-        width: 1920,
-        height: 1080,
+        durationMs: item?.durationMs && item.durationMs > 0 ? item.durationMs : 62_500,
+        width: item?.width ?? 1920,
+        height: item?.height ?? 1080,
         rotationDegrees: 0,
         hasAudio: true,
         canLosslessEdit: true,

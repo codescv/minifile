@@ -984,8 +984,32 @@ export function AppProvider({
       const route = overlayForFilePath(node.path, node.mimeType);
       if (route?.kind === 'MEDIA_VIEWER' && mediaSiblings && mediaSiblings.length > 0) {
         const paths = mediaSiblings.map((n) => n.path);
+        const itemKinds: Record<string, 'IMAGE' | 'VIDEO'> = {};
+        const itemNames: Record<string, string> = {};
+        for (const sib of mediaSiblings) {
+          itemNames[sib.path] = sib.name;
+          itemKinds[sib.path] = sib.mimeType.startsWith('video/') ? 'VIDEO' : 'IMAGE';
+        }
         const idx = Math.max(0, paths.indexOf(node.path));
-        setNav((c) => navOpenOverlay(c, { kind: 'MEDIA_VIEWER', paths, initialIndex: idx }));
+        setNav((c) =>
+          navOpenOverlay(c, {
+            kind: 'MEDIA_VIEWER',
+            paths,
+            initialIndex: idx,
+            itemKinds,
+            itemNames,
+          }),
+        );
+        return;
+      }
+      if (route?.kind === 'MEDIA_VIEWER') {
+        setNav((c) =>
+          navOpenOverlay(c, {
+            ...route,
+            itemKinds: { [node.path]: node.mimeType.startsWith('video/') ? 'VIDEO' : 'IMAGE' },
+            itemNames: { [node.path]: node.name },
+          }),
+        );
         return;
       }
       if (route) {

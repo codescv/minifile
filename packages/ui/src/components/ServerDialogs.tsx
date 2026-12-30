@@ -355,11 +355,14 @@ export function ServerDialog({
     try {
       const res = await platform.vfs.icloudApprovePcs({ serverId, service });
       setIcState(res.state);
-      if (res.state.phase === 'SUCCESS' || res.state.phase === 'IDLE') {
+      // P2-A: NEVER treat `IDLE` as success (Android returns `IDLE` when session/server is missing)
+      if (res.state.phase === 'SUCCESS') {
         await refreshServers();
         invalidateDirectory();
         showSnackbar(t('connection_ok'));
         onClose();
+      } else if (res.state.phase === 'IDLE') {
+        setError(t('operation_failed'));
       }
     } catch (err) {
       const info = extractBridgeErrorInfo(err);
