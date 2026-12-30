@@ -190,6 +190,16 @@ public enum FileOperations {
         throw VfsError.cancelled
       } catch VfsError.cancelled {
         throw VfsError.cancelled
+      } catch let e as DriveError {
+        switch e {
+        case .unauthorized, .notSignedIn: throw e
+        default: result.failures.append("\(node.name): \(e.localizedDescription)")
+        }
+      } catch let e as ICloudError {
+        switch e {
+        case .reauthRequired, .pcsRequired: throw e
+        default: result.failures.append("\(node.name): \(e.localizedDescription)")
+        }
       } catch {
         result.failures.append("\(node.name): \(error.localizedDescription)")
       }

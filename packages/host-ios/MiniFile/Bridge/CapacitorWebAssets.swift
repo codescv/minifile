@@ -142,7 +142,7 @@ public enum CapacitorPathGuard {
   }
 
   /// Blocks private app-internal config/credential/OTA paths from ever being served over
-  /// `capacitor://localhost`.
+  /// `capacitor://localhost` or read/written via local VFS / transfer endpoints.
   public static func isBlockedPrivatePath(_ canonicalPath: String) -> Bool {
     let lower = canonicalPath.lowercased()
     let comps = lower.split(separator: "/").map(String.init)
@@ -151,10 +151,24 @@ public enum CapacitorPathGuard {
     if lower.contains("/library/preferences/") || lower.hasSuffix("/library/preferences") {
       return true
     }
-    if lower.contains("/application support/minifile/") && lower.hasSuffix(".json") {
+    if lower.contains("/library/application support/")
+      || lower.hasSuffix("/library/application support")
+      || lower.contains("/application support/minifile/")
+      || lower.hasSuffix("/application support/minifile")
+    {
       return true
     }
-    if lower.contains("/caches/updates/") { return true }
+    if lower.contains("/library/cookies/") || lower.hasSuffix("/library/cookies")
+      || lower.contains("/library/webkit/") || lower.hasSuffix("/library/webkit")
+      || lower.contains("/library/httpstorages/") || lower.hasSuffix("/library/httpstorages")
+    {
+      return true
+    }
+    if lower.contains("/caches/updates/") || lower.hasSuffix("/caches/updates") { return true }
+    if lower.hasSuffix("/library") || lower.hasSuffix("/library/caches") { return true }
+    if lower.contains("/library/caches/") && !lower.contains("/library/caches/minifilephotosoutbox/") {
+      return true
+    }
     return false
   }
 }

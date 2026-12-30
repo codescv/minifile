@@ -16,6 +16,8 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
   public var assets: CapacitorWebAssetResolver
   public let streamResolver: MiniFileStreamResolver
   private var active: Set<ObjectIdentifier> = []
+  private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+  private var activeRemoteProxies: [ObjectIdentifier: RemoteMediaStreamProxy] = [:]
   private let ioQueue = DispatchQueue(
     label: "com.minifile.ios.scheme.io", qos: .userInitiated, attributes: .concurrent)
   nonisolated static let chunkSize = 512 * 1024
@@ -89,7 +91,10 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-    active.remove(ObjectIdentifier(urlSchemeTask))
+    let id = ObjectIdentifier(urlSchemeTask)
+    active.remove(id)
+    activeTasks.removeValue(forKey: id)?.cancel()
+    activeRemoteProxies.removeValue(forKey: id)?.cancel()
   }
 
   private func isActive(_ task: any WKURLSchemeTask) -> Bool {
@@ -97,14 +102,18 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   private func finish(_ task: any WKURLSchemeTask) {
-    guard isActive(task) else { return }
-    active.remove(ObjectIdentifier(task))
+    let id = ObjectIdentifier(task)
+    guard active.remove(id) != nil else { return }
+    activeTasks.removeValue(forKey: id)
+    activeRemoteProxies.removeValue(forKey: id)
     task.didFinish()
   }
 
   private func fail(_ task: any WKURLSchemeTask, error: Error) {
-    guard isActive(task) else { return }
-    active.remove(ObjectIdentifier(task))
+    let id = ObjectIdentifier(task)
+    guard active.remove(id) != nil else { return }
+    activeTasks.removeValue(forKey: id)
+    activeRemoteProxies.removeValue(forKey: id)
     task.didFailWithError(error)
   }
 
@@ -295,23 +304,29 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
     let resolver = streamResolver
     let rangeHeader = task.request.value(forHTTPHeaderField: "Range")
     let box = UncheckedBox(task)
-    Task.detached(priority: .userInitiated) { [weak self] in
+    let id = ObjectIdentifier(task)
+    let bg = Task.detached(priority: .userInitiated) { [weak self] in
       guard let self else { return }
+      guard !Task.isCancelled else { return }
       guard let media = await resolver.resolveMedia(token: token) else {
         onMain { [weak self] in self?.respondError(box.value, status: 403, message: "Forbidden") }
         return
       }
+      guard !Task.isCancelled else { return }
       switch media {
       case .localFile(let fileURL, let mimeType, _):
         self.streamResolvedFileOffMain(
           box, url: url, canonicalPath: fileURL.path, mimeTypeOverride: mimeType,
           rangeHeader: rangeHeader, queryStart: queryStart, queryEnd: queryEnd, method: method)
       case .remoteRequest(let upstreamReq, let mimeType, _):
-        await self.proxyRemoteMedia(
-          box, url: url, upstream: upstreamReq, fallbackMime: mimeType,
-          rangeHeader: rangeHeader, queryStart: queryStart, queryEnd: queryEnd, method: method)
+        onMain { [weak self] in
+          self?.startStreamingRemoteProxy(
+            box.value, url: url, upstream: upstreamReq, fallbackMime: mimeType,
+            rangeHeader: rangeHeader, queryStart: queryStart, queryEnd: queryEnd, method: method)
+        }
       }
     }
+    activeTasks[id] = bg
   }
 
   private func serveProbe5g(
@@ -333,10 +348,11 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
     }
   }
 
-  /// Proxies cookie-free upstream Range requests (e.g., iCloud CDN signed URLs) without buffering
-  /// multi-GB videos in memory.
-  nonisolated private func proxyRemoteMedia(
-    _ box: UncheckedBox<any WKURLSchemeTask>,
+  /// Streams cookie-free upstream Range responses (e.g., iCloud CDN signed URLs) chunk-by-chunk via
+  /// `URLSessionDataDelegate` with O(1) memory, cancelling immediately on `webView(_:stop:)`
+  /// (P1-21).
+  private func startStreamingRemoteProxy(
+    _ task: any WKURLSchemeTask,
     url: URL,
     upstream: URLRequest,
     fallbackMime: String,
@@ -344,7 +360,8 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
     queryStart: Int64?,
     queryEnd: Int64?,
     method: String
-  ) async {
+  ) {
+    guard isActive(task) else { return }
     var req = upstream
     req.httpMethod = method
     // Never send cookies on CDN proxy requests.
@@ -355,39 +372,21 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
       let endPart = queryEnd.map(String.init) ?? ""
       req.setValue("bytes=\(queryStart)-\(endPart)", forHTTPHeaderField: "Range")
     }
-    let config = URLSessionConfiguration.ephemeral
-    config.httpShouldSetCookies = false
-    config.httpCookieAcceptPolicy = .never
-    let session = URLSession(configuration: config)
-    defer { session.invalidateAndCancel() }
-    do {
-      let (data, resp) = try await session.data(for: req)
-      guard let http = resp as? HTTPURLResponse else {
-        onMain { [weak self] in
-          self?.respondError(box.value, status: 502, message: "Bad upstream response")
-        }
-        return
+    let id = ObjectIdentifier(task)
+    let proxy = RemoteMediaStreamProxy(
+      schemeTask: task,
+      originURL: url,
+      fallbackMime: fallbackMime,
+      isHead: method == "HEAD",
+      isActive: { [weak self] t in self?.isActive(t) ?? false },
+      onFinish: { [weak self] t in self?.finish(t) },
+      onFail: { [weak self] t, err in self?.fail(t, error: err) },
+      onErrorResponse: { [weak self] t, status, msg in
+        self?.respondError(t, status: status, message: msg)
       }
-      var headers: [String: String] = [
-        "Content-Type": http.value(forHTTPHeaderField: "Content-Type") ?? fallbackMime,
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store",
-        "Content-Security-Policy": "sandbox",
-        "X-Content-Type-Options": "nosniff",
-      ]
-      if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-        headers["Content-Range"] = cr
-      }
-      headers["Content-Length"] =
-        http.value(forHTTPHeaderField: "Content-Length") ?? String(data.count)
-      onMain { [weak self] in
-        self?.send(
-          box.value, url: url, status: http.statusCode, headers: headers,
-          body: method == "HEAD" ? nil : data)
-      }
-    } catch {
-      onMain { [weak self] in self?.fail(box.value, error: error) }
-    }
+    )
+    activeRemoteProxies[id] = proxy
+    proxy.start(request: req)
   }
 
   /// Streams a local file with 64-bit `Int64` HTTP `Range` support off `@MainActor`.
@@ -522,5 +521,169 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
       if !keepGoing { return }
     }
     onMain { [weak self] in self?.finish(box.value) }
+  }
+}
+
+/// Chunked `URLSessionDataDelegate` proxy forwarding upstream HTTP responses incrementally into a
+/// `WKURLSchemeTask` with O(1) memory and immediate cancellation on `webView(_:stop:)` (P1-21).
+private final class RemoteMediaStreamProxy: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  private let taskBox: UncheckedBox<any WKURLSchemeTask>
+  private let originURL: URL
+  private let fallbackMime: String
+  private let isHead: Bool
+  private let isActiveCheck: @MainActor (any WKURLSchemeTask) -> Bool
+  private let onFinish: @MainActor (any WKURLSchemeTask) -> Void
+  private let onFail: @MainActor (any WKURLSchemeTask, Error) -> Void
+  private let onErrorResponse: @MainActor (any WKURLSchemeTask, Int, String) -> Void
+
+  private let lock = NSLock()
+  private var session: URLSession?
+  private var dataTask: URLSessionDataTask?
+  private var cancelled = false
+  private var receivedResponse = false
+
+  init(
+    schemeTask: any WKURLSchemeTask,
+    originURL: URL,
+    fallbackMime: String,
+    isHead: Bool,
+    isActive: @escaping @MainActor (any WKURLSchemeTask) -> Bool,
+    onFinish: @escaping @MainActor (any WKURLSchemeTask) -> Void,
+    onFail: @escaping @MainActor (any WKURLSchemeTask, Error) -> Void,
+    onErrorResponse: @escaping @MainActor (any WKURLSchemeTask, Int, String) -> Void
+  ) {
+    self.taskBox = UncheckedBox(schemeTask)
+    self.originURL = originURL
+    self.fallbackMime = fallbackMime
+    self.isHead = isHead
+    self.isActiveCheck = isActive
+    self.onFinish = onFinish
+    self.onFail = onFail
+    self.onErrorResponse = onErrorResponse
+    super.init()
+  }
+
+  func start(request: URLRequest) {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.httpCookieAcceptPolicy = .never
+    let queue = OperationQueue()
+    queue.name = "com.minifile.ios.scheme.remote-proxy"
+    queue.maxConcurrentOperationCount = 1
+    let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+    let dt = urlSession.dataTask(with: request)
+    lock.withLock {
+      guard !cancelled else {
+        urlSession.invalidateAndCancel()
+        return
+      }
+      self.session = urlSession
+      self.dataTask = dt
+      dt.resume()
+    }
+  }
+
+  func cancel() {
+    let (s, dt): (URLSession?, URLSessionDataTask?) = lock.withLock {
+      cancelled = true
+      let pair = (session, dataTask)
+      session = nil
+      dataTask = nil
+      return pair
+    }
+    dt?.cancel()
+    s?.invalidateAndCancel()
+  }
+
+  private func isCancelled() -> Bool {
+    lock.withLock { cancelled }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    guard !isCancelled() else {
+      completionHandler(.cancel)
+      return
+    }
+    guard let http = response as? HTTPURLResponse else {
+      onMain { [self] in
+        onErrorResponse(taskBox.value, 502, "Bad upstream response")
+      }
+      cancel()
+      completionHandler(.cancel)
+      return
+    }
+    var headers: [String: String] = [
+      "Content-Type": http.value(forHTTPHeaderField: "Content-Type") ?? fallbackMime,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "sandbox",
+      "X-Content-Type-Options": "nosniff",
+    ]
+    if let cr = http.value(forHTTPHeaderField: "Content-Range") {
+      headers["Content-Range"] = cr
+    }
+    if let cl = http.value(forHTTPHeaderField: "Content-Length") {
+      headers["Content-Length"] = cl
+    }
+    let status = http.statusCode
+    let origin = originURL
+    let headOnly = isHead
+    let responseHeaders = headers
+    let shouldContinue: Bool = DispatchQueue.main.sync {
+      MainActor.assumeIsolated {
+        guard isActiveCheck(taskBox.value) else { return false }
+        let outResp = HTTPURLResponse(
+          url: origin, statusCode: status, httpVersion: "HTTP/1.1", headerFields: responseHeaders)!
+        taskBox.value.didReceive(outResp)
+        if headOnly {
+          onFinish(taskBox.value)
+          return false
+        }
+        return true
+      }
+    }
+    lock.withLock { receivedResponse = true }
+    if shouldContinue {
+      completionHandler(.allow)
+    } else {
+      cancel()
+      completionHandler(.cancel)
+    }
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard !isCancelled(), !data.isEmpty else { return }
+    let keepGoing: Bool = DispatchQueue.main.sync {
+      MainActor.assumeIsolated {
+        guard isActiveCheck(taskBox.value) else { return false }
+        taskBox.value.didReceive(data)
+        return true
+      }
+    }
+    if !keepGoing {
+      cancel()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    let wasCancelled = isCancelled()
+    let sess: URLSession? = lock.withLock {
+      let s = self.session
+      self.session = nil
+      self.dataTask = nil
+      return s
+    }
+    sess?.finishTasksAndInvalidate()
+    guard !wasCancelled else { return }
+    if let error {
+      onMain { [self] in onFail(taskBox.value, error) }
+    } else {
+      onMain { [self] in onFinish(taskBox.value) }
+    }
   }
 }

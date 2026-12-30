@@ -260,7 +260,7 @@ public final class MiniFileTransferPlugin: CapacitorPlugin {
       call.resolve()
 
     case "respondToConsent":
-      guard let requestId = call.string("requestId") else {
+      guard let requestId = call.string("requestId"), !requestId.isEmpty else {
         call.reject("Missing requestId", code: "INVALID_ARGUMENT")
         return
       }
@@ -269,14 +269,13 @@ public final class MiniFileTransferPlugin: CapacitorPlugin {
         bleOffer.id.uuidString.lowercased() == requestId.lowercased()
       {
         servicesModel.respondToBleOffer(accept: accept)
+        call.resolve()
       } else if let offer = servicesModel.pendingOffer, offer.sessionId == requestId {
         servicesModel.respond(to: offer, accept: accept)
-      } else if servicesModel.pendingBleOffer != nil {
-        servicesModel.respondToBleOffer(accept: accept)
-      } else if let offer = servicesModel.pendingOffer {
-        servicesModel.respond(to: offer, accept: accept)
+        call.resolve()
+      } else {
+        call.reject("Consent request expired or not found", code: "NOT_FOUND")
       }
-      call.resolve()
 
     case "cancelBleLink":
       servicesModel.cancelSend()
@@ -608,38 +607,74 @@ public final class MiniFileTransferPlugin: CapacitorPlugin {
       call.reject("Peer not found or empty paths", code: "INVALID_ARGUMENT")
       return
     }
-    if let scratchRaw = call.string("scratchDir"),
-      scratchRaw.hasPrefix("file://")
-    {
+    var validatedScratch: URL?
+    if let scratchRaw = call.string("scratchDir"), !scratchRaw.isEmpty {
+      guard scratchRaw.hasPrefix("file://") else {
+        call.reject("Invalid scratchDir", code: "PERMISSION_DENIED")
+        return
+      }
       let scratchURL = URL(fileURLWithPath: String(scratchRaw.dropFirst("file://".count)))
-      servicesModel.retainSendScratchDirectory(scratchURL)
+      guard let safeScratch = MiniFileFileAccessGuard.validateScratchDirectoryForCleanup(scratchURL)
+      else {
+        call.reject("scratchDir is outside allowed outbox directory", code: "PERMISSION_DENIED")
+        return
+      }
+      validatedScratch = safeScratch
     }
 
     var vfsItems: [VfsItem] = []
+    let outboxBase = PhotoAssetExporter.defaultOutboxBaseURL().standardizedFileURL
+      .resolvingSymlinksInPath().path
     for raw in rawPaths {
       if raw.hasPrefix("file://") {
         let candidatePath = String(raw.dropFirst("file://".count))
-        if FileManager.default.fileExists(atPath: candidatePath)
-          && !candidatePath.hasPrefix(appModel.localFS.rootURL.path)
-        {
-          let url = URL(fileURLWithPath: candidatePath)
+        let candidateURL = URL(fileURLWithPath: candidatePath)
+        let candReal = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
+        // Explicitly allow staged files strictly inside Caches/MiniFilePhotosOutbox/ (while
+        // blocking all private app dirs, Library, Application Support, Preferences, container root).
+        if candReal.hasPrefix(outboxBase + "/") {
+          guard MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel),
+            FileManager.default.fileExists(atPath: candReal)
+          else {
+            call.reject("Access denied for staged path", code: "PERMISSION_DENIED")
+            return
+          }
+          let stagedURL = URL(fileURLWithPath: candReal)
           let fs = LocalFileSystem(
-            id: "send-staged", displayName: "Staged", rootURL: url.deletingLastPathComponent(),
+            id: "send-staged", displayName: "Staged",
+            rootURL: stagedURL.deletingLastPathComponent(),
             readOnly: true)
-          vfsItems.append(VfsItem(fs: fs, path: "/" + url.lastPathComponent))
+          vfsItems.append(VfsItem(fs: fs, path: "/" + stagedURL.lastPathComponent))
           continue
+        }
+        // Reject raw absolute sandbox paths outside Documents/ that are NOT virtual root-relative
+        // paths (e.g., file:///var/.../Library/Application Support/MiniFile/settings.json).
+        if FileManager.default.fileExists(atPath: candidatePath),
+          !MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel)
+        {
+          call.reject("Access denied for private path", code: "PERMISSION_DENIED")
+          return
         }
       }
       if let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL),
         case .vfs(let fsId, let vPath) = parsed,
         let fs = appModel.fileSystem(fsId)
       {
+        if let localURL = fs.localURL(for: vPath),
+          !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+        {
+          call.reject("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
+          return
+        }
         vfsItems.append(VfsItem(fs: fs, path: vPath))
       }
     }
     guard !vfsItems.isEmpty else {
       call.reject("No valid files to send", code: "INVALID_ARGUMENT")
       return
+    }
+    if let validatedScratch {
+      servicesModel.retainSendScratchDirectory(validatedScratch)
     }
     servicesModel.send(vfsItems, to: peer)
     call.resolve(["operationId": "send_" + UUID().uuidString.lowercased()])

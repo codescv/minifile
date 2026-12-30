@@ -176,16 +176,17 @@ public final class PdfRenderSession: @unchecked Sendable {
         let lineBounds = sel.selectionsByLine().map { $0.bounds(for: page) }
         let rects: [[String: Any]] = (lineBounds.isEmpty ? [sel.bounds(for: page)] : lineBounds)
           .map { r in
-            // Convert PDF bottom-left coordinates into normalized top-left [0, 1] rects.
-            let x = Double((r.origin.x - box.origin.x) / box.width)
-            let y = Double((box.maxY - r.maxY) / box.height)
-            let w = Double(r.width / box.width)
-            let h = Double(r.height / box.height)
+            // Convert PDF bottom-left coordinates into top-left PDF points matching
+            // `bridge-golden.json` and `PdfViewerScreen.tsx`.
+            let x = max(0.0, min(Double(box.width), Double(r.origin.x - box.origin.x)))
+            let y = max(0.0, min(Double(box.height), Double(box.maxY - r.maxY)))
+            let w = max(0.0, min(Double(box.width) - x, Double(r.width)))
+            let h = max(0.0, min(Double(box.height) - y, Double(r.height)))
             return [
-              "x": max(0, min(1, x)),
-              "y": max(0, min(1, y)),
-              "w": max(0, min(1, w)),
-              "h": max(0, min(1, h)),
+              "x": x,
+              "y": y,
+              "w": w,
+              "h": h,
             ]
           }
         let snippet = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? trimmed
@@ -201,6 +202,106 @@ public final class PdfRenderSession: @unchecked Sendable {
 
   deinit {
     if let tempFileURL { try? FileManager.default.removeItem(at: tempFileURL) }
+  }
+}
+
+/// Canonical allowed-root file access jail and scratch-directory confinement guard (P1-23).
+///
+/// Restricts local file reads, VFS operations, and peer transfers strictly to:
+/// - App `Documents/` (`appModel.localFS.rootURL`)
+/// - Mounted security-scoped external folders
+/// - Staged outbox sessions inside `Caches/MiniFilePhotosOutbox/`
+///
+/// Explicitly blocks `Application Support`, `Library`, `Preferences`, `VibeOta`, symlinks escaping
+/// an allowed root, and any ancestor container directory containing private app data.
+public enum MiniFileFileAccessGuard {
+  public static func defaultPrivateDirectories() -> [URL] {
+    let fm = FileManager.default
+    var dirs: [URL] = []
+    if let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first {
+      dirs.append(lib)
+    }
+    if let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+      dirs.append(appSup)
+    }
+    if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+      dirs.append(caches)
+    }
+    return dirs
+  }
+
+  @MainActor
+  public static func allowedLocalRoots(appModel: AppModel) -> [URL] {
+    var roots: [URL] = [
+      appModel.localFS.rootURL,
+      PhotoAssetExporter.defaultOutboxBaseURL(),
+    ]
+    for mount in appModel.mounts {
+      if let extFS = appModel.fileSystem("ext:\(mount.id)") as? LocalFileSystem {
+        roots.append(extFS.rootURL)
+      }
+    }
+    return roots
+  }
+
+  private static func canonical(_ url: URL) -> String {
+    let p = url.standardizedFileURL.resolvingSymlinksInPath().path
+    if p.count > 1 && p.hasSuffix("/") { return String(p.dropLast()) }
+    return p
+  }
+
+  private static func isSameOrDescendant(_ path: String, of root: String) -> Bool {
+    if path == root { return true }
+    let prefix = root == "/" ? "/" : root + "/"
+    return path.hasPrefix(prefix)
+  }
+
+  public static func isAllowedLocalFile(
+    _ url: URL,
+    allowedRoots: [URL],
+    privateDirs: [URL]? = nil
+  ) -> Bool {
+    let candReal = canonical(url)
+    guard !candReal.isEmpty, !CapacitorPathGuard.isBlockedPrivatePath(candReal) else {
+      return false
+    }
+    let priv = (privateDirs ?? defaultPrivateDirectories()).map(canonical)
+    for p in priv {
+      // Reject if candidate IS a private dir OR is an ancestor of a private dir (e.g. app
+      // container root, Library, Caches).
+      if isSameOrDescendant(p, of: candReal) {
+        return false
+      }
+    }
+    let canonicalRoots = allowedRoots.map(canonical)
+    return canonicalRoots.contains { root in
+      isSameOrDescendant(candReal, of: root)
+    }
+  }
+
+  @MainActor
+  public static func isAllowedLocalFile(_ url: URL, appModel: AppModel) -> Bool {
+    isAllowedLocalFile(url, allowedRoots: allowedLocalRoots(appModel: appModel))
+  }
+
+  /// Validates that `url` is a real (non-symlink) strict child directory inside `outboxBaseURL`
+  /// (`Caches/MiniFilePhotosOutbox/<session>/`) before allowing cleanup retention.
+  public static func validateScratchDirectoryForCleanup(
+    _ url: URL,
+    outboxBaseURL: URL = PhotoAssetExporter.defaultOutboxBaseURL()
+  ) -> URL? {
+    let standardized = url.standardizedFileURL
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: standardized.path),
+      let type = attrs[.type] as? FileAttributeType, type == .typeSymbolicLink
+    {
+      return nil
+    }
+    let baseReal = canonical(outboxBaseURL)
+    let candReal = canonical(standardized)
+    guard candReal != baseReal, candReal.hasPrefix(baseReal + "/") else {
+      return nil
+    }
+    return URL(fileURLWithPath: candReal, isDirectory: true)
   }
 }
 
@@ -313,12 +414,12 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
   }
 
   private func verifyJailedLocalURL(_ url: URL, inside fs: VirtualFileSystem) -> URL? {
-    let candReal = url.standardizedFileURL.resolvingSymlinksInPath().path
-    guard !CapacitorPathGuard.isBlockedPrivatePath(candReal) else { return nil }
+    var allowedRoots: [URL] = [localDocumentsURL, PhotoAssetExporter.defaultOutboxBaseURL()]
     if let localFS = fs as? LocalFileSystem {
-      let rootReal = localFS.rootURL.standardizedFileURL.resolvingSymlinksInPath().path
-      let prefix = rootReal.hasSuffix("/") ? rootReal : rootReal + "/"
-      guard candReal == rootReal || candReal.hasPrefix(prefix) else { return nil }
+      allowedRoots = [localFS.rootURL]
+    }
+    guard MiniFileFileAccessGuard.isAllowedLocalFile(url, allowedRoots: allowedRoots) else {
+      return nil
     }
     return url
   }
