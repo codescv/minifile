@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   formatDuration,
   resolveThumbSrc,
@@ -9,6 +9,9 @@ import {
 } from '@minifile/platform';
 import { useApp } from '../app/AppContext.js';
 import { CheckIcon, EditIcon } from './Icons.js';
+
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_TOLERANCE_PX = 8;
 
 export function MediaGrid({
   sections,
@@ -44,6 +47,26 @@ export function MediaGrid({
   const dragStartRef = useRef<number | null>(null);
   const scrubTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // P0-5: Pointer long-press timer for iOS WebKit (which does not emit contextmenu on long press)
+  const lpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (lpTimerRef.current) {
+      clearTimeout(lpTimerRef.current);
+      lpTimerRef.current = null;
+    }
+    lpOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      if (scrubTimerRef.current) clearTimeout(scrubTimerRef.current);
+    };
+  }, []);
+
   const densityClass =
     density === 'LARGE'
       ? 'mf-density-large'
@@ -52,6 +75,7 @@ export function MediaGrid({
         : 'mf-density-medium';
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    clearLongPress();
     const el = e.currentTarget;
     if (sections.length > 0) {
       const ratio = el.scrollHeight > el.clientHeight ? el.scrollTop / (el.scrollHeight - el.clientHeight) : 0;
@@ -73,6 +97,11 @@ export function MediaGrid({
       className="mf-scroll-flush"
       onScroll={handleScroll}
       onPointerUp={() => {
+        clearLongPress();
+        dragStartRef.current = null;
+      }}
+      onPointerCancel={() => {
+        clearLongPress();
         dragStartRef.current = null;
       }}
       data-testid="media-grid"
@@ -124,7 +153,37 @@ export function MediaGrid({
                     type="button"
                     className={`mf-media-cell${isSelected ? ' mf-selected' : ''}`}
                     aria-label={item.name}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 && e.pointerType === 'mouse') return;
+                      clearLongPress();
+                      suppressNextClickRef.current = false;
+                      lpOriginRef.current = { x: e.clientX, y: e.clientY };
+                      lpTimerRef.current = setTimeout(() => {
+                        lpTimerRef.current = null;
+                        suppressNextClickRef.current = true;
+                        dragStartRef.current = globalIdx;
+                        onToggleSelect(item.path);
+                      }, LONG_PRESS_MS);
+                    }}
+                    onPointerMove={(e) => {
+                      const orig = lpOriginRef.current;
+                      if (orig && lpTimerRef.current) {
+                        if (
+                          Math.hypot(e.clientX - orig.x, e.clientY - orig.y) >
+                          LONG_PRESS_MOVE_TOLERANCE_PX
+                        ) {
+                          clearLongPress();
+                        }
+                      }
+                    }}
+                    onPointerUp={() => clearLongPress()}
+                    onPointerCancel={() => clearLongPress()}
                     onClick={(e) => {
+                      if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false;
+                        e.preventDefault();
+                        return;
+                      }
                       if (selectionMode || e.shiftKey) {
                         onToggleSelect(item.path);
                       } else {
@@ -133,6 +192,7 @@ export function MediaGrid({
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
+                      clearLongPress();
                       dragStartRef.current = globalIdx;
                       onToggleSelect(item.path);
                     }}

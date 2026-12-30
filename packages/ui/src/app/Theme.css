@@ -1319,3 +1319,115 @@ button {
 .mf-nowrap {
   white-space: nowrap;
 }
+
+/* Interactive Photo Crop Box & 8 Handles */
+.mf-crop-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 52vh;
+  touch-action: none;
+  user-select: none;
+}
+
+.mf-crop-box {
+  position: absolute;
+  border: 2px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.48);
+  touch-action: none;
+  cursor: move;
+}
+
+.mf-crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+}
+
+.mf-crop-grid-cell {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+
+.mf-crop-handle {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mf-crop-handle::after {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid var(--mf-primary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.mf-crop-handle-tl { top: -12px; left: -12px; cursor: nwse-resize; }
+.mf-crop-handle-tr { top: -12px; right: -12px; cursor: nesw-resize; }
+.mf-crop-handle-bl { bottom: -12px; left: -12px; cursor: nesw-resize; }
+.mf-crop-handle-br { bottom: -12px; right: -12px; cursor: nwse-resize; }
+.mf-crop-handle-t { top: -12px; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.mf-crop-handle-b { bottom: -12px; left: 50%; transform: translateX(-50%); cursor: ns-resize; }
+.mf-crop-handle-l { left: -12px; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.mf-crop-handle-r { right: -12px; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+
+/* Gallery Albums Grid */
+.mf-album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 12px;
+  padding: 12px;
+}
+
+.mf-album-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--mf-outline-variant) 35%, transparent);
+  border-radius: var(--mf-radius-md);
+  background: var(--mf-surface-low);
+  color: var(--mf-on-surface);
+  overflow: hidden;
+  text-align: left;
+}
+
+.mf-album-cover {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: var(--mf-surface-container);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.mf-album-meta {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* PDF Lazy Placeholder */
+.mf-pdf-placeholder {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mf-surface-container);
+  color: var(--mf-on-surface-variant);
+  font-size: 13px;
+}

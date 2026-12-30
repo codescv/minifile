@@ -19,7 +19,7 @@ export function ArchivePreviewScreen({
   path: VfsPathString;
   onClose: () => void;
 }) {
-  const { platform, t } = useApp();
+  const { platform, handleBridgeError, t } = useApp();
   const [data, setData] = useState<ListZipEntriesResultDto | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [extractDialogOpen, setExtractDialogOpen] = useState(false);
@@ -31,13 +31,18 @@ export function ArchivePreviewScreen({
 
   useEffect(() => {
     let active = true;
-    void platform.vfs.listZipEntries({ path }).then((res) => {
-      if (active) setData(res);
-    });
+    void platform.vfs
+      .listZipEntries({ path })
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((err) => {
+        if (active) handleBridgeError(err, { pathHint: path });
+      });
     return () => {
       active = false;
     };
-  }, [path, platform]);
+  }, [path, platform, handleBridgeError]);
 
   const archiveName = displayNameOfVfsPath(path);
   const defaultSubfolder = splitBaseAndExtension(archiveName).base || 'extracted';
@@ -57,14 +62,18 @@ export function ArchivePreviewScreen({
       });
       return;
     }
-    await platform.vfs.extractZip({
-      zipPath: path,
-      destDir,
-      ...(opts.subfolderName ? { subfolderName: opts.subfolderName } : {}),
-      ...(opts.selectedEntries ? { selectedEntries: opts.selectedEntries } : {}),
-      overwrite: opts.overwrite,
-      ...(opts.overrideBombGuard ? { overrideBombGuard: true } : {}),
-    });
+    try {
+      await platform.vfs.extractZip({
+        zipPath: path,
+        destDir,
+        ...(opts.subfolderName ? { subfolderName: opts.subfolderName } : {}),
+        ...(opts.selectedEntries ? { selectedEntries: opts.selectedEntries } : {}),
+        overwrite: opts.overwrite,
+        ...(opts.overrideBombGuard ? { overrideBombGuard: true } : {}),
+      });
+    } catch (err) {
+      handleBridgeError(err, { pathHint: path });
+    }
   };
 
   return (

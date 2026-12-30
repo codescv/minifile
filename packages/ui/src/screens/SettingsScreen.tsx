@@ -20,6 +20,7 @@ export function SettingsScreen() {
     setModals,
     updateSettings,
     showSnackbar,
+    handleBridgeError,
     t,
   } = useApp();
 
@@ -59,6 +60,11 @@ export function SettingsScreen() {
         ? t('web_ota_pending', otaStatus.pendingWebVersion)
         : t('web_ota_bundled', otaStatus.bundledVersion);
 
+  const apkBusy =
+    apkUpdateState.phase === 'CHECKING' ||
+    apkUpdateState.phase === 'DOWNLOADING' ||
+    apkUpdateState.phase === 'VERIFYING';
+
   return (
     <div className="mf-pager-page" data-testid="settings-screen">
       <TopAppBar title={t('tab_settings')} />
@@ -82,7 +88,11 @@ export function SettingsScreen() {
                   type="button"
                   data-testid={`lang-chip-${opt.id}`}
                   className={`mf-chip${settings.appLanguage === opt.id ? ' mf-active' : ''}`}
-                  onClick={() => void updateSettings({ appLanguage: opt.id })}
+                  onClick={() =>
+                    void updateSettings({ appLanguage: opt.id }).catch((err) =>
+                      handleBridgeError(err),
+                    )
+                  }
                 >
                   {opt.label}
                 </button>
@@ -105,7 +115,11 @@ export function SettingsScreen() {
                   type="button"
                   data-testid={`theme-btn-${opt.id.toLowerCase()}`}
                   className={`mf-segmented-btn${settings.themeMode === opt.id ? ' mf-active' : ''}`}
-                  onClick={() => void updateSettings({ themeMode: opt.id })}
+                  onClick={() =>
+                    void updateSettings({ themeMode: opt.id }).catch((err) =>
+                      handleBridgeError(err),
+                    )
+                  }
                 >
                   {opt.label}
                 </button>
@@ -119,7 +133,9 @@ export function SettingsScreen() {
                 </div>
                 <SwitchControl
                   checked={settings.dynamicColor}
-                  onChange={(dynamicColor) => void updateSettings({ dynamicColor })}
+                  onChange={(dynamicColor) =>
+                    void updateSettings({ dynamicColor }).catch((err) => handleBridgeError(err))
+                  }
                   label={t('dynamic_color')}
                 />
               </div>
@@ -143,7 +159,11 @@ export function SettingsScreen() {
               <button
                 type="button"
                 className="mf-btn mf-btn-outlined mf-btn-sm"
-                onClick={() => void platform.system.requestAllFilesAccess()}
+                onClick={() =>
+                  void platform.system
+                    .requestAllFilesAccess()
+                    .catch((err) => handleBridgeError(err))
+                }
               >
                 {hasAllFilesAccess ? t('manage') : t('grant')}
               </button>
@@ -164,7 +184,11 @@ export function SettingsScreen() {
               </div>
               <SwitchControl
                 checked={settings.galleryShowRecentOnHome}
-                onChange={(v) => void updateSettings({ galleryShowRecentOnHome: v })}
+                onChange={(v) =>
+                  void updateSettings({ galleryShowRecentOnHome: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('show_recent_on_home')}
               />
             </div>
@@ -175,7 +199,11 @@ export function SettingsScreen() {
               </div>
               <SwitchControl
                 checked={settings.galleryAutoOpenMediaFolders}
-                onChange={(v) => void updateSettings({ galleryAutoOpenMediaFolders: v })}
+                onChange={(v) =>
+                  void updateSettings({ galleryAutoOpenMediaFolders: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('auto_open_media_folders')}
               />
             </div>
@@ -186,7 +214,11 @@ export function SettingsScreen() {
               </div>
               <SwitchControl
                 checked={settings.galleryOnlinePlaceNames}
-                onChange={(v) => void updateSettings({ galleryOnlinePlaceNames: v })}
+                onChange={(v) =>
+                  void updateSettings({ galleryOnlinePlaceNames: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('online_place_names')}
               />
             </div>
@@ -194,8 +226,12 @@ export function SettingsScreen() {
               type="button"
               className="mf-btn mf-btn-outlined mf-btn-sm"
               onClick={async () => {
-                await platform.gallery.resetFolderLensPreferences();
-                showSnackbar(t('reset_folder_prefs_done'));
+                try {
+                  await platform.gallery.resetFolderLensPreferences();
+                  showSnackbar(t('reset_folder_prefs_done'));
+                } catch (err) {
+                  handleBridgeError(err);
+                }
               }}
             >
               {t('reset_folder_prefs')}
@@ -230,9 +266,13 @@ export function SettingsScreen() {
                 type="button"
                 className="mf-btn mf-btn-outlined mf-btn-sm"
                 onClick={async () => {
-                  const { json } = await platform.vfs.exportFavoritesJson();
-                  await platform.system.copyToClipboard({ text: json, label: 'Favorites JSON' });
-                  showSnackbar(t('copied'));
+                  try {
+                    const { json } = await platform.vfs.exportFavoritesJson();
+                    await platform.system.copyToClipboard({ text: json, label: 'Favorites JSON' });
+                    showSnackbar(t('copied'));
+                  } catch (err) {
+                    handleBridgeError(err);
+                  }
                 }}
               >
                 {t('export_favorites')}
@@ -254,7 +294,11 @@ export function SettingsScreen() {
               </div>
               <SwitchControl
                 checked={settings.diagnosticLoggingEnabled}
-                onChange={(v) => void updateSettings({ diagnosticLoggingEnabled: v })}
+                onChange={(v) =>
+                  void updateSettings({ diagnosticLoggingEnabled: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('diagnostic_logging')}
               />
             </div>
@@ -263,8 +307,12 @@ export function SettingsScreen() {
                 type="button"
                 className="mf-btn mf-btn-outlined mf-btn-sm"
                 onClick={async () => {
-                  await platform.system.copyDiagnosticLogs();
-                  showSnackbar(t('copied'));
+                  try {
+                    await platform.system.copyDiagnosticLogs();
+                    showSnackbar(t('copied'));
+                  } catch (err) {
+                    handleBridgeError(err);
+                  }
                 }}
               >
                 {t('copy_logs')}
@@ -272,14 +320,22 @@ export function SettingsScreen() {
               <button
                 type="button"
                 className="mf-btn mf-btn-outlined mf-btn-sm"
-                onClick={() => void platform.system.exportDiagnosticLogs()}
+                onClick={() =>
+                  void platform.system
+                    .exportDiagnosticLogs()
+                    .catch((err) => handleBridgeError(err))
+                }
               >
                 {t('export_logs')}
               </button>
               <button
                 type="button"
                 className="mf-btn mf-btn-text mf-btn-sm"
-                onClick={() => void platform.system.clearDiagnosticLogs()}
+                onClick={() =>
+                  void platform.system
+                    .clearDiagnosticLogs()
+                    .catch((err) => handleBridgeError(err))
+                }
               >
                 {t('clear_logs')}
               </button>
@@ -303,7 +359,9 @@ export function SettingsScreen() {
               data-testid="feedback-btn"
               onClick={() => {
                 if (capabilities.hasNativeFeedbackSheet) {
-                  void platform.system.presentNativeFeedbackSheet();
+                  void platform.system
+                    .presentNativeFeedbackSheet()
+                    .catch((err) => handleBridgeError(err));
                 } else {
                   setModals((m) => ({ ...m, feedbackDialogOpen: true }));
                 }
@@ -336,34 +394,135 @@ export function SettingsScreen() {
               <div className="mf-flex-col" data-testid="android-apk-updater-section">
                 <hr className="mf-divider" />
                 {apkUpdateState.phase === 'AVAILABLE' && (
-                  <div className="mf-flex-between">
-                    <strong>{t('new_version_available', apkUpdateState.tagName)}</strong>
+                  <div className="mf-flex-between" data-testid="apk-update-available">
+                    <div className="mf-flex-col">
+                      <strong>{t('new_version_available', apkUpdateState.tagName)}</strong>
+                      {apkUpdateState.assetSizeBytes > 0 && (
+                        <span className="mf-text-muted">
+                          {apkUpdateState.assetName} · {formatBytes(apkUpdateState.assetSizeBytes)}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="mf-btn mf-btn-primary mf-btn-sm"
-                      onClick={() => void platform.system.downloadAndInstallApk()}
+                      onClick={() =>
+                        void platform.system
+                          .downloadAndInstallApk()
+                          .catch((err) => handleBridgeError(err))
+                      }
                     >
                       {t('download_and_install')}
                     </button>
                   </div>
                 )}
+
+                {apkUpdateState.phase === 'DOWNLOADING' && (
+                  <div className="mf-flex-col" data-testid="apk-update-downloading">
+                    <div className="mf-flex-between">
+                      <strong>{t('apk_downloading', apkUpdateState.tagName)}</strong>
+                      <span className="mf-text-muted mf-mono">
+                        {apkUpdateState.totalBytes > 0
+                          ? `${Math.min(100, Math.round((apkUpdateState.downloadedBytes / apkUpdateState.totalBytes) * 100))}%`
+                          : '…'}
+                      </span>
+                    </div>
+                    <div className="mf-progress-track">
+                      <div
+                        className="mf-progress-fill"
+                        style={{
+                          width: `${
+                            apkUpdateState.totalBytes > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (apkUpdateState.downloadedBytes / apkUpdateState.totalBytes) * 100,
+                                  ),
+                                )
+                              : 10
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <div className="mf-flex-between">
+                      <span className="mf-text-muted">
+                        {formatBytes(apkUpdateState.downloadedBytes)} /{' '}
+                        {formatBytes(apkUpdateState.totalBytes)}
+                        {apkUpdateState.speedBytesPerSec > 0
+                          ? ` · ${formatBytes(apkUpdateState.speedBytesPerSec)}/s`
+                          : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="mf-btn mf-btn-text mf-btn-sm"
+                        data-testid="cancel-apk-download-btn"
+                        onClick={() =>
+                          void platform.system
+                            .cancelApkDownload()
+                            .catch((err) => handleBridgeError(err))
+                        }
+                      >
+                        {t('cancel_download')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {apkUpdateState.phase === 'VERIFYING' && (
+                  <div className="mf-banner" data-testid="apk-update-verifying">
+                    <span>{t('apk_verifying', apkUpdateState.tagName)}</span>
+                  </div>
+                )}
+
                 {apkUpdateState.phase === 'READY' && (
                   <button
                     type="button"
                     className="mf-btn mf-btn-primary mf-btn-sm"
-                    onClick={() => void platform.system.installReadyApk()}
+                    data-testid="apk-update-ready"
+                    onClick={() =>
+                      void platform.system
+                        .installReadyApk()
+                        .catch((err) => handleBridgeError(err))
+                    }
                   >
                     {t('install_update')} ({apkUpdateState.tagName})
                   </button>
                 )}
+
                 {apkUpdateState.phase === 'UP_TO_DATE' && (
-                  <span className="mf-badge mf-badge-live">{t('up_to_date')}</span>
+                  <span className="mf-badge mf-badge-live" data-testid="apk-update-up-to-date">
+                    {t('up_to_date')}
+                  </span>
                 )}
+
+                {apkUpdateState.phase === 'ERROR' && (
+                  <div className="mf-banner mf-banner-warn" data-testid="apk-update-error">
+                    <span className="mf-flex-1">
+                      {t('apk_update_failed', apkUpdateState.message)}
+                    </span>
+                    <button
+                      type="button"
+                      className="mf-btn mf-btn-tonal mf-btn-sm"
+                      onClick={() =>
+                        void platform.system
+                          .checkApkUpdate({ force: true })
+                          .catch((err) => handleBridgeError(err))
+                      }
+                    >
+                      {t('retry')}
+                    </button>
+                  </div>
+                )}
+
                 <div className="mf-flex-between">
                   <span>{t('update_auto_check')}</span>
                   <SwitchControl
                     checked={settings.updateAutoCheck}
-                    onChange={(v) => void updateSettings({ updateAutoCheck: v })}
+                    onChange={(v) =>
+                      void updateSettings({ updateAutoCheck: v }).catch((err) =>
+                        handleBridgeError(err),
+                      )
+                    }
                     label={t('update_auto_check')}
                   />
                 </div>
@@ -371,7 +530,11 @@ export function SettingsScreen() {
                   <span>{t('update_include_pre')}</span>
                   <SwitchControl
                     checked={settings.updateIncludePre}
-                    onChange={(v) => void updateSettings({ updateIncludePre: v })}
+                    onChange={(v) =>
+                      void updateSettings({ updateIncludePre: v }).catch((err) =>
+                        handleBridgeError(err),
+                      )
+                    }
                     label={t('update_include_pre')}
                   />
                 </div>
@@ -379,8 +542,12 @@ export function SettingsScreen() {
                   type="button"
                   className="mf-btn mf-btn-outlined mf-btn-sm"
                   data-testid="check-apk-update-btn"
-                  disabled={apkUpdateState.phase === 'CHECKING'}
-                  onClick={() => void platform.system.checkApkUpdate({ force: true })}
+                  disabled={apkBusy}
+                  onClick={() =>
+                    void platform.system
+                      .checkApkUpdate({ force: true })
+                      .catch((err) => handleBridgeError(err))
+                  }
                 >
                   {apkUpdateState.phase === 'CHECKING'
                     ? t('checking_updates')

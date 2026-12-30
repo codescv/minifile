@@ -3,7 +3,7 @@ import { useApp } from '../app/AppContext.js';
 import { ModalDialog } from './Primitives.js';
 
 export function QrManualFallbackDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { platform, showSnackbar, t } = useApp();
+  const { platform, showSnackbar, handleBridgeError, t } = useApp();
   const [mode, setMode] = useState<'ADDRESS' | 'WIFI'>('ADDRESS');
   const [rawText, setRawText] = useState('');
   const [ssid, setSsid] = useState('');
@@ -25,9 +25,13 @@ export function QrManualFallbackDialog({ open, onClose }: { open: boolean; onClo
         : `WIFI:T:${wifiPass ? 'WPA' : 'nopass'};S:${ssid.trim()};P:${wifiPass};;`;
     if (!payload) return;
     setWifiPass('');
-    const res = await platform.transfer.handleQrPayload({ rawText: payload });
-    if (res.message) showSnackbar(res.message);
-    onClose();
+    try {
+      const res = await platform.transfer.handleQrPayload({ rawText: payload });
+      if (res.message) showSnackbar(res.message);
+      onClose();
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   return (

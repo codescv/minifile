@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   GDriveSignInStateDto,
   ICloudRegion,
@@ -6,16 +6,20 @@ import type {
   ServerBookmarkDto,
   ServerBookmarkKind,
 } from '@minifile/platform';
-import { useApp } from '../app/AppContext.js';
+import { extractBridgeErrorInfo, useApp } from '../app/AppContext.js';
 import { ModalDialog, SwitchControl } from './Primitives.js';
 
 export function ServerDialog({
   open,
   editing,
+  reauthMode = false,
+  pcsRequest,
   onClose,
 }: {
   open: boolean;
   editing: ServerBookmarkDto | null;
+  reauthMode?: boolean;
+  pcsRequest?: { readonly serverId: string; readonly service: 'drive' | 'photos' };
   onClose: () => void;
 }) {
   const {
@@ -24,11 +28,13 @@ export function ServerDialog({
     hasGoogleAccountAuth,
     defaultGDriveClientId,
     refreshServers,
+    invalidateDirectory,
     showSnackbar,
     t,
   } = useApp();
 
   const [tab, setTab] = useState<ServerBookmarkKind>('ftp');
+  const [isReauth, setIsReauth] = useState(false);
 
   // FTP local state (passwords cleared on submit/close/unmount)
   const [ftpName, setFtpName] = useState('');
@@ -60,6 +66,12 @@ export function ServerDialog({
   const [icState, setIcState] = useState<ICloudSignInStateDto>({ phase: 'IDLE' });
 
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const gdPhaseRef = useRef<GDriveSignInStateDto['phase']>('IDLE');
+  const icPhaseRef = useRef<ICloudSignInStateDto['phase']>('IDLE');
+  gdPhaseRef.current = gdState.phase;
+  icPhaseRef.current = icState.phase;
 
   const clearSecrets = () => {
     setFtpPass('');
@@ -69,16 +81,45 @@ export function ServerDialog({
     setIc2faCode('');
   };
 
+  const cancelInFlightSignIns = () => {
+    if (gdPhaseRef.current === 'WAITING_FOR_BROWSER' || gdPhaseRef.current === 'VERIFYING') {
+      void platform.vfs.gdriveCancelSignIn().catch(() => {});
+    }
+    if (
+      icPhaseRef.current === 'SIGNING_IN' ||
+      icPhaseRef.current === 'NEED_2FA' ||
+      icPhaseRef.current === 'SELECT_SMS_PHONE' ||
+      icPhaseRef.current === 'NEED_PCS_APPROVAL'
+    ) {
+      void platform.vfs.icloudCancelSignIn().catch(() => {});
+    }
+  };
+
   useEffect(() => {
     if (!open) {
       clearSecrets();
       return;
     }
     setError(null);
+    setBusy(false);
     setFtpTestStatus(null);
     setGdState({ phase: 'IDLE' });
-    setIcState({ phase: 'IDLE' });
-    if (editing) {
+    setIsReauth(Boolean(reauthMode));
+
+    if (pcsRequest) {
+      setTab('icloud');
+      setIcState({
+        phase: 'NEED_PCS_APPROVAL',
+        serverId: pcsRequest.serverId,
+        service: pcsRequest.service,
+      });
+      if (editing?.kind === 'icloud') {
+        setIcName(editing.name);
+        setIcAppleId(editing.appleId ?? '');
+        setIcRegion(editing.region ?? 'AUTO');
+      }
+    } else if (editing) {
+      setIcState({ phase: 'IDLE' });
       setTab(editing.kind);
       if (editing.kind === 'ftp') {
         setFtpName(editing.name);
@@ -92,12 +133,22 @@ export function ServerDialog({
         setGdName(editing.name);
         setGdPath(editing.initialPath ?? '/');
         setGdClientId(editing.clientId ?? defaultGDriveClientId);
+        setGdMode(
+          editing.authMode === 'SYSTEM_ACCOUNT' && hasGoogleAccountAuth
+            ? 'ACCOUNT'
+            : editing.authMode === 'PASTED_TOKEN'
+              ? 'TOKEN'
+              : hasGoogleAccountAuth
+                ? 'ACCOUNT'
+                : 'BROWSER',
+        );
       } else if (editing.kind === 'icloud') {
         setIcName(editing.name);
         setIcAppleId(editing.appleId ?? '');
         setIcRegion(editing.region ?? 'AUTO');
       }
     } else {
+      setIcState({ phase: 'IDLE' });
       setTab('ftp');
       setFtpName('');
       setFtpHost('');
@@ -117,7 +168,7 @@ export function ServerDialog({
     return () => {
       clearSecrets();
     };
-  }, [open, editing, defaultGDriveClientId, hasGoogleAccountAuth]);
+  }, [open, editing, reauthMode, pcsRequest, defaultGDriveClientId, hasGoogleAccountAuth]);
 
   useEffect(() => {
     if (!open) return;
@@ -130,31 +181,38 @@ export function ServerDialog({
   }, [open, platform]);
 
   const handleClose = () => {
+    cancelInFlightSignIns();
     clearSecrets();
     onClose();
   };
 
   const handleTestFtp = async () => {
     setError(null);
+    setFtpTestStatus(null);
     const portNum = Number(ftpPort) || 2121;
-    const res = await platform.vfs.testFtpConnection({
-      host: ftpHost.trim(),
-      port: portNum,
-      anonymous: ftpAnon,
-      username: ftpUser.trim(),
-      ...(ftpPass ? { password: ftpPass } : {}),
-      initialPath: ftpPath.trim() || '/',
-      useUTF8: ftpUtf8,
-      ...(editing?.kind === 'ftp' ? { existingId: editing.id } : {}),
-    });
-    if (res.ok) {
-      setFtpTestStatus(res.welcomeBanner ?? t('connection_ok'));
-    } else {
-      setError(res.error ?? 'Connection failed');
+    try {
+      const res = await platform.vfs.testFtpConnection({
+        host: ftpHost.trim(),
+        port: portNum,
+        anonymous: ftpAnon,
+        username: ftpUser.trim(),
+        ...(ftpPass ? { password: ftpPass } : {}),
+        initialPath: ftpPath.trim() || '/',
+        useUTF8: ftpUtf8,
+        ...(editing?.kind === 'ftp' ? { existingId: editing.id } : {}),
+      });
+      if (res.ok) {
+        setFtpTestStatus(res.welcomeBanner ?? t('connection_ok'));
+      } else {
+        setError(res.error ?? 'Connection failed');
+      }
+    } catch (err) {
+      setError(extractBridgeErrorInfo(err).message);
     }
   };
 
   const handleSaveFtp = async () => {
+    setError(null);
     const portNum = Number(ftpPort);
     if (!ftpHost.trim()) {
       setError('Enter a valid host or IP');
@@ -164,105 +222,170 @@ export function ServerDialog({
       setError('Port must be 1..65535');
       return;
     }
-    await platform.vfs.saveFtpServer({
-      ...(editing?.kind === 'ftp' ? { id: editing.id } : {}),
-      name: ftpName.trim() || ftpHost.trim(),
-      host: ftpHost.trim(),
-      port: portNum,
-      anonymous: ftpAnon,
-      username: ftpUser.trim(),
-      ...(ftpPass ? { password: ftpPass } : {}),
-      initialPath: ftpPath.trim() || '/',
-      useUTF8: ftpUtf8,
-    });
-    clearSecrets();
-    await refreshServers();
-    showSnackbar(editing ? t('edit_ftp_server') : t('ftp_server'));
-    onClose();
+    setBusy(true);
+    try {
+      await platform.vfs.saveFtpServer({
+        ...(editing?.kind === 'ftp' ? { id: editing.id } : {}),
+        name: ftpName.trim() || ftpHost.trim(),
+        host: ftpHost.trim(),
+        port: portNum,
+        anonymous: ftpAnon,
+        username: ftpUser.trim(),
+        ...(ftpPass ? { password: ftpPass } : {}),
+        initialPath: ftpPath.trim() || '/',
+        useUTF8: ftpUtf8,
+      });
+      clearSecrets();
+      await refreshServers();
+      invalidateDirectory();
+      showSnackbar(editing ? t('edit_ftp_server') : t('ftp_server'));
+      onClose();
+    } catch (err) {
+      setError(extractBridgeErrorInfo(err).message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleGDriveSubmit = async () => {
     setError(null);
+    setBusy(true);
     try {
-      if (editing?.kind === 'gdrive') {
+      const existingId = editing?.kind === 'gdrive' ? editing.id : undefined;
+      if (existingId && !isReauth) {
         await platform.vfs.updateGDriveMetadata({
-          id: editing.id,
-          name: gdName.trim() || editing.name,
+          id: existingId,
+          name: gdName.trim() || editing!.name,
           initialPath: gdPath.trim() || '/',
         });
       } else if (gdMode === 'ACCOUNT') {
         await platform.vfs.gdriveSignInSystemAccount({
-          displayName: gdName.trim(),
+          displayName: gdName.trim() || editing?.name || '',
           initialPath: gdPath.trim() || '/',
+          ...(existingId ? { existingId } : {}),
         });
       } else if (gdMode === 'BROWSER') {
         await platform.vfs.gdriveStartBrowserSignIn({
           ...(gdClientId.trim() ? { clientId: gdClientId.trim() } : {}),
           ...(gdClientSecret.trim() ? { clientSecret: gdClientSecret.trim() } : {}),
-          displayName: gdName.trim(),
+          displayName: gdName.trim() || editing?.name || '',
           initialPath: gdPath.trim() || '/',
+          ...(existingId ? { existingId } : {}),
         });
       } else {
         await platform.vfs.gdriveSubmitPastedToken({
           rawText: gdRawToken.trim(),
           ...(gdClientId.trim() ? { clientId: gdClientId.trim() } : {}),
           ...(gdClientSecret.trim() ? { clientSecret: gdClientSecret.trim() } : {}),
-          displayName: gdName.trim(),
+          displayName: gdName.trim() || editing?.name || '',
           initialPath: gdPath.trim() || '/',
+          ...(existingId ? { existingId } : {}),
         });
       }
       clearSecrets();
       await refreshServers();
+      invalidateDirectory();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(extractBridgeErrorInfo(err).message);
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleICloudStart = async () => {
     setError(null);
-    if (editing?.kind === 'icloud' && !icPassword) {
-      await platform.vfs.updateICloudMetadata({ id: editing.id, name: icName.trim() || editing.name });
-      await refreshServers();
-      onClose();
-      return;
-    }
-    const res = await platform.vfs.icloudStartSignIn({
-      appleId: icAppleId.trim(),
-      password: icPassword,
-      displayName: icName.trim(),
-      region: icRegion,
-      ...(editing?.kind === 'icloud' ? { existingId: editing.id } : {}),
-    });
-    setIcPassword('');
-    setIcState(res.state);
-    if (res.state.phase === 'SUCCESS') {
-      await refreshServers();
-      onClose();
+    setBusy(true);
+    try {
+      const existingId = editing?.kind === 'icloud' ? editing.id : undefined;
+      if (existingId && !isReauth && !icPassword) {
+        await platform.vfs.updateICloudMetadata({
+          id: existingId,
+          name: icName.trim() || editing!.name,
+        });
+        await refreshServers();
+        onClose();
+        return;
+      }
+      const res = await platform.vfs.icloudStartSignIn({
+        appleId: icAppleId.trim(),
+        password: icPassword,
+        displayName: icName.trim() || editing?.name || '',
+        region: icRegion,
+        ...(existingId ? { existingId } : {}),
+      });
+      setIcPassword('');
+      setIcState(res.state);
+      if (res.state.phase === 'SUCCESS') {
+        await refreshServers();
+        invalidateDirectory();
+        onClose();
+      }
+    } catch (err) {
+      const info = extractBridgeErrorInfo(err);
+      setError(info.message);
+      setIcState({ phase: 'ERROR', code: 'AUTH_REQUIRED', message: info.message });
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleICloud2FA = async () => {
-    const res = await platform.vfs.icloudSubmit2FA({ code: ic2faCode.trim() });
-    setIc2faCode('');
-    setIcState(res.state);
-    if (res.state.phase === 'SUCCESS') {
-      await refreshServers();
-      onClose();
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await platform.vfs.icloudSubmit2FA({ code: ic2faCode.trim() });
+      setIc2faCode('');
+      setIcState(res.state);
+      if (res.state.phase === 'SUCCESS') {
+        await refreshServers();
+        invalidateDirectory();
+        onClose();
+      }
+    } catch (err) {
+      setError(extractBridgeErrorInfo(err).message);
+    } finally {
+      setBusy(false);
     }
   };
 
-  const title = editing
-    ? editing.kind === 'ftp'
-      ? t('edit_ftp_server')
-      : editing.kind === 'gdrive'
-        ? t('edit_gdrive_server')
-        : t('edit_icloud_server')
-    : t('add_server');
+  const handleICloudApprovePcs = async (serverId: string, service: 'drive' | 'photos') => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await platform.vfs.icloudApprovePcs({ serverId, service });
+      setIcState(res.state);
+      if (res.state.phase === 'SUCCESS' || res.state.phase === 'IDLE') {
+        await refreshServers();
+        invalidateDirectory();
+        showSnackbar(t('connection_ok'));
+        onClose();
+      }
+    } catch (err) {
+      const info = extractBridgeErrorInfo(err);
+      setError(info.message);
+      setIcState({ phase: 'ERROR', code: 'ICLOUD_PCS_REQUIRED', message: info.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const title = pcsRequest
+    ? t('icloud_adp_title')
+    : editing
+      ? editing.kind === 'ftp'
+        ? t('edit_ftp_server')
+        : editing.kind === 'gdrive'
+          ? t('edit_gdrive_server')
+          : t('edit_icloud_server')
+      : t('add_server');
+
+  const showGDriveAuthFields = !editing || isReauth;
+  const showICloudAuthFields = !editing || isReauth;
 
   return (
     <ModalDialog open={open} title={title} onClose={handleClose} testId="server-dialog">
-      {!editing && (
+      {!editing && !pcsRequest && (
         <div className="mf-segmented">
           <button
             type="button"
@@ -337,10 +460,20 @@ export function ServerDialog({
           {ftpTestStatus && <div className="mf-badge mf-badge-live">{ftpTestStatus}</div>}
           {error && <div className="mf-text-error">{error}</div>}
           <div className="mf-flex-between">
-            <button type="button" className="mf-btn mf-btn-outlined mf-btn-sm" onClick={() => void handleTestFtp()}>
+            <button
+              type="button"
+              className="mf-btn mf-btn-outlined mf-btn-sm"
+              disabled={busy}
+              onClick={() => void handleTestFtp()}
+            >
               {t('test_connection')}
             </button>
-            <button type="button" className="mf-btn mf-btn-primary" onClick={() => void handleSaveFtp()}>
+            <button
+              type="button"
+              className="mf-btn mf-btn-primary"
+              disabled={busy}
+              onClick={() => void handleSaveFtp()}
+            >
               {t('save')}
             </button>
           </div>
@@ -349,7 +482,25 @@ export function ServerDialog({
 
       {tab === 'gdrive' && (
         <div className="mf-flex-col">
-          {!editing && (
+          {editing?.kind === 'gdrive' && !isReauth && (
+            <div className="mf-flex-between">
+              <span className="mf-text-muted">{editing.email ?? editing.displayUrl}</span>
+              <button
+                type="button"
+                className="mf-btn mf-btn-tonal mf-btn-sm"
+                data-testid="gdrive-reauth-toggle"
+                onClick={() => setIsReauth(true)}
+              >
+                {t('reauthenticate')}
+              </button>
+            </div>
+          )}
+
+          {editing?.kind === 'gdrive' && isReauth && (
+            <div className="mf-banner">{t('reauth_mode_hint')}</div>
+          )}
+
+          {showGDriveAuthFields && (
             <div className="mf-segmented">
               {hasGoogleAccountAuth && (
                 <button
@@ -384,7 +535,7 @@ export function ServerDialog({
             <span className="mf-field-label">{t('start_folder')}</span>
             <input className="mf-input" value={gdPath} onChange={(e) => setGdPath(e.target.value)} />
           </label>
-          {!editing && gdMode !== 'ACCOUNT' && (
+          {showGDriveAuthFields && gdMode !== 'ACCOUNT' && (
             <>
               <label className="mf-field">
                 <span className="mf-field-label">OAuth Client ID</span>
@@ -402,7 +553,7 @@ export function ServerDialog({
               </label>
             </>
           )}
-          {!editing && gdMode === 'TOKEN' && (
+          {showGDriveAuthFields && gdMode === 'TOKEN' && (
             <label className="mf-field">
               <span className="mf-field-label">{t('paste_token_json')}</span>
               <textarea
@@ -445,13 +596,28 @@ export function ServerDialog({
               </button>
             </div>
           )}
+          {gdState.phase === 'ERROR' && (
+            <div className="mf-banner mf-banner-warn" data-testid="gdrive-error-banner">
+              <span>{gdState.message}</span>
+            </div>
+          )}
           {error && <div className="mf-text-error">{error}</div>}
           <div className="mf-flex-between">
             <button type="button" className="mf-btn mf-btn-text" onClick={handleClose}>
               {t('cancel')}
             </button>
-            <button type="button" className="mf-btn mf-btn-primary" onClick={() => void handleGDriveSubmit()}>
-              {editing ? t('save') : gdMode === 'TOKEN' ? t('verify_and_connect') : t('sign_in')}
+            <button
+              type="button"
+              className="mf-btn mf-btn-primary"
+              data-testid="gdrive-submit-btn"
+              disabled={busy}
+              onClick={() => void handleGDriveSubmit()}
+            >
+              {editing && !isReauth
+                ? t('save')
+                : gdMode === 'TOKEN'
+                  ? t('verify_and_connect')
+                  : t('sign_in')}
             </button>
           </div>
         </div>
@@ -475,11 +641,16 @@ export function ServerDialog({
                 />
               </label>
               {icState.error && <div className="mf-text-error">{icState.error}</div>}
+              {error && <div className="mf-text-error">{error}</div>}
               <div className="mf-flex-row">
                 <button
                   type="button"
                   className="mf-btn mf-btn-text mf-btn-sm"
-                  onClick={() => void platform.vfs.icloudResendPush()}
+                  onClick={() =>
+                    void platform.vfs
+                      .icloudResendPush()
+                      .catch((err) => setError(extractBridgeErrorInfo(err).message))
+                  }
                 >
                   {t('icloud_resend_push')}
                 </button>
@@ -487,14 +658,23 @@ export function ServerDialog({
                   type="button"
                   className="mf-btn mf-btn-text mf-btn-sm"
                   onClick={async () => {
-                    const res = await platform.vfs.icloudSwitchToSms();
-                    setIcState(res.state);
+                    try {
+                      const res = await platform.vfs.icloudSwitchToSms();
+                      setIcState(res.state);
+                    } catch (err) {
+                      setError(extractBridgeErrorInfo(err).message);
+                    }
                   }}
                 >
                   {t('icloud_use_sms')}
                 </button>
               </div>
-              <button type="button" className="mf-btn mf-btn-primary" onClick={() => void handleICloud2FA()}>
+              <button
+                type="button"
+                className="mf-btn mf-btn-primary"
+                disabled={busy}
+                onClick={() => void handleICloud2FA()}
+              >
                 {t('icloud_verify')}
               </button>
             </>
@@ -507,8 +687,12 @@ export function ServerDialog({
                   type="button"
                   className="mf-row"
                   onClick={async () => {
-                    const res = await platform.vfs.icloudSelectSmsPhone({ phoneId: ph.id });
-                    setIcState(res.state);
+                    try {
+                      const res = await platform.vfs.icloudSelectSmsPhone({ phoneId: ph.id });
+                      setIcState(res.state);
+                    } catch (err) {
+                      setError(extractBridgeErrorInfo(err).message);
+                    }
                   }}
                 >
                   <span>{ph.numberWithDialCode}</span>
@@ -519,22 +703,42 @@ export function ServerDialog({
             <>
               <strong>{t('icloud_adp_title')}</strong>
               <p className="mf-text-muted">{icState.message ?? t('icloud_adp_desc')}</p>
-              <button
-                type="button"
-                className="mf-btn mf-btn-primary"
-                onClick={async () => {
-                  const res = await platform.vfs.icloudApprovePcs({
-                    serverId: icState.serverId,
-                    service: icState.service,
-                  });
-                  setIcState(res.state);
-                }}
-              >
-                {t('icloud_approve_pcs')}
-              </button>
+              {error && <div className="mf-text-error">{error}</div>}
+              <div className="mf-flex-between">
+                <button type="button" className="mf-btn mf-btn-text" onClick={handleClose}>
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-primary"
+                  data-testid="icloud-approve-pcs-btn"
+                  disabled={busy}
+                  onClick={() => void handleICloudApprovePcs(icState.serverId, icState.service)}
+                >
+                  {t('icloud_approve_pcs')}
+                </button>
+              </div>
             </>
           ) : (
             <>
+              {editing?.kind === 'icloud' && !isReauth && (
+                <div className="mf-flex-between">
+                  <span className="mf-text-muted">{editing.appleId ?? editing.displayUrl}</span>
+                  <button
+                    type="button"
+                    className="mf-btn mf-btn-tonal mf-btn-sm"
+                    data-testid="icloud-reauth-toggle"
+                    onClick={() => setIsReauth(true)}
+                  >
+                    {t('reauthenticate')}
+                  </button>
+                </div>
+              )}
+
+              {editing?.kind === 'icloud' && isReauth && (
+                <div className="mf-banner">{t('reauth_mode_hint')}</div>
+              )}
+
               <label className="mf-field">
                 <span className="mf-field-label">{t('display_name')}</span>
                 <input className="mf-input" value={icName} onChange={(e) => setIcName(e.target.value)} placeholder="iCloud" />
@@ -549,12 +753,13 @@ export function ServerDialog({
                   placeholder="name@icloud.com"
                 />
               </label>
-              {!editing && (
+              {showICloudAuthFields && (
                 <>
                   <label className="mf-field">
                     <span className="mf-field-label">{t('icloud_password')}</span>
                     <input
                       className="mf-input"
+                      data-testid="icloud-password-input"
                       type="password"
                       autoComplete="off"
                       value={icPassword}
@@ -580,12 +785,24 @@ export function ServerDialog({
                   </div>
                 </>
               )}
+              {icState.phase === 'ERROR' && (
+                <div className="mf-banner mf-banner-warn" data-testid="icloud-error-banner">
+                  <span>{icState.message}</span>
+                </div>
+              )}
+              {error && icState.phase !== 'ERROR' && <div className="mf-text-error">{error}</div>}
               <div className="mf-flex-between">
                 <button type="button" className="mf-btn mf-btn-text" onClick={handleClose}>
                   {t('cancel')}
                 </button>
-                <button type="button" className="mf-btn mf-btn-primary" onClick={() => void handleICloudStart()}>
-                  {editing ? t('save') : t('sign_in')}
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-primary"
+                  data-testid="icloud-submit-btn"
+                  disabled={busy}
+                  onClick={() => void handleICloudStart()}
+                >
+                  {editing && !isReauth ? t('save') : t('sign_in')}
                 </button>
               </div>
             </>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   displayNameOfVfsPath,
   guessMimeType,
@@ -6,6 +6,7 @@ import {
   type VfsPathString,
 } from '@minifile/platform';
 import { useApp } from '../app/AppContext.js';
+import { DeleteConfirmDialog } from '../components/FileDialogs.js';
 import {
   BackIcon,
   DeleteIcon,
@@ -18,6 +19,11 @@ import {
   ZoomOutIcon,
 } from '../components/Icons.js';
 
+interface LoadedStream {
+  readonly path: VfsPathString;
+  readonly dto: StreamUrlResultDto;
+}
+
 export function MediaViewerScreen({
   paths,
   initialIndex,
@@ -27,38 +33,237 @@ export function MediaViewerScreen({
   initialIndex: number;
   onClose: () => void;
 }) {
-  const { platform, capabilities, openOverlay, setModals, showSnackbar, t } = useApp();
+  const {
+    platform,
+    capabilities,
+    settings,
+    openOverlay,
+    syncMediaViewerIndex,
+    setModals,
+    showSnackbar,
+    handleBridgeError,
+    invalidateDirectory,
+    t,
+  } = useApp();
+
   const [index, setIndex] = useState(Math.max(0, Math.min(paths.length - 1, initialIndex)));
   const [zoom, setZoom] = useState(1);
-  const [stream, setStream] = useState<StreamUrlResultDto | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [loadedStream, setLoadedStream] = useState<LoadedStream | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    mode: 'swipe' | 'pan';
+  } | null>(null);
+  const lastTapRef = useRef<number>(0);
 
   const currentPath = paths[index];
   const fileName = currentPath ? displayNameOfVfsPath(currentPath) : '';
-  const mime = stream?.mimeType ?? guessMimeType(fileName);
+  // Match loaded stream strictly to currentPath so Image->Video never reuses an old /image/ stream or mimeType!
+  const stream = loadedStream && loadedStream.path === currentPath ? loadedStream.dto : null;
+  const inferredMime = guessMimeType(fileName);
+  const mime = stream?.mimeType ?? inferredMime;
   const isVideo = mime.startsWith('video/');
   const isAudio = mime.startsWith('audio/');
+  const requestKind: 'media' | 'image' =
+    inferredMime.startsWith('video/') || inferredMime.startsWith('audio/') ? 'media' : 'image';
+
+  useEffect(() => {
+    syncMediaViewerIndex(index);
+  }, [index, syncMediaViewerIndex]);
 
   useEffect(() => {
     if (!currentPath) return;
     let active = true;
+    // Atomically clear stream, zoom, pan, and videoError whenever currentPath changes
+    setLoadedStream(null);
     setZoom(1);
+    setPan({ x: 0, y: 0 });
     setVideoError(false);
-    const kind = isVideo || isAudio ? 'media' : 'image';
+
     void platform.vfs
-      .createStreamUrl({ path: currentPath, kind })
+      .createStreamUrl({ path: currentPath, kind: requestKind })
       .then((res) => {
-        if (active) setStream(res);
+        if (active) setLoadedStream({ path: currentPath, dto: res });
       })
-      .catch(() => {
-        if (active) setStream(null);
+      .catch((err) => {
+        if (active) {
+          setLoadedStream(null);
+          handleBridgeError(err, { pathHint: currentPath });
+        }
       });
     return () => {
       active = false;
     };
-  }, [currentPath, isVideo, isAudio, platform]);
+  }, [currentPath, requestKind, platform, handleBridgeError]);
 
   if (!currentPath) return null;
+
+  const setClampedZoom = (next: number) => {
+    const clamped = Math.max(1, Math.min(4, Number(next.toFixed(2))));
+    setZoom(clamped);
+    if (clamped <= 1) {
+      setPan({ x: 0, y: 0 });
+    }
+  };
+
+  const clampPan = (x: number, y: number, z: number) => {
+    const maxOffset = Math.max(0, (z - 1) * 220);
+    return {
+      x: Math.max(-maxOffset, Math.min(maxOffset, x)),
+      y: Math.max(-maxOffset, Math.min(maxOffset, y)),
+    };
+  };
+
+  const goPrev = () => setIndex((i) => Math.max(0, i - 1));
+  const goNext = () => setIndex((i) => Math.min(paths.length - 1, i + 1));
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Don't hijack button clicks (e.g. Prev/Next or Native Video Player buttons)
+    if ((e.target as HTMLElement | null)?.closest('button, video, audio')) return;
+
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (!isVideo && !isAudio && pointersRef.current.size === 2) {
+      const pts = [...pointersRef.current.values()];
+      const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+      pinchRef.current = { dist: Math.max(1, dist), startZoom: zoom };
+      dragRef.current = null;
+      return;
+    }
+
+    if (pointersRef.current.size === 1) {
+      if (!isVideo && !isAudio && e.pointerType !== 'mouse') {
+        const now = Date.now();
+        if (now - lastTapRef.current < 280) {
+          lastTapRef.current = 0;
+          setClampedZoom(zoom > 1 ? 1 : 2.5);
+          return;
+        }
+        lastTapRef.current = now;
+      }
+      dragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        mode: !isVideo && !isAudio && zoom > 1 ? 'pan' : 'swipe',
+      };
+    }
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pinchRef.current && pointersRef.current.size === 2) {
+      const pts = [...pointersRef.current.values()];
+      const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+      const scale = dist / pinchRef.current.dist;
+      setClampedZoom(pinchRef.current.startZoom * scale);
+      return;
+    }
+
+    const drag = dragRef.current;
+    if (drag && drag.pointerId === e.pointerId && drag.mode === 'pan') {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      setPan(clampPan(drag.startPanX + dx, drag.startPanY + dy, zoom));
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    const drag = dragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      dragRef.current = null;
+      if (drag.mode === 'swipe' && paths.length > 1) {
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx < 0) goNext();
+          else goPrev();
+        }
+      }
+    }
+  };
+
+  const handleShare = async () => {
+    try {
+      const needsExport =
+        settings.galleryRemoveLocationOnExport ||
+        settings.galleryExportFormat === 'MOST_COMPATIBLE' ||
+        (capabilities.hasLivePhotoVideoOption && settings.galleryIncludeLivePhotoVideo) ||
+        currentPath.startsWith('ph:');
+      let pathsToShare: VfsPathString[] = [currentPath];
+      if (needsExport) {
+        const exported = await platform.gallery.prepareMediaForExport({
+          requestId: `share-${Date.now()}`,
+          paths: [currentPath],
+          format: settings.galleryExportFormat,
+          removeLocation: settings.galleryRemoveLocationOnExport,
+          includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
+        });
+        pathsToShare = exported.preparedPaths;
+      }
+      await platform.vfs.shareItems({ paths: pathsToShare });
+    } catch (err) {
+      handleBridgeError(err, { pathHint: currentPath });
+    }
+  };
+
+  const executeDelete = async () => {
+    await platform.gallery.deleteMediaItems({ paths: [currentPath] });
+    invalidateDirectory();
+    showSnackbar(t('delete'));
+    onClose();
+  };
+
+  const handleDeleteClick = () => {
+    const isPhotoKitOnly = capabilities.hasPhotoKitLibrary && currentPath.startsWith('ph:');
+    if (isPhotoKitOnly) {
+      void executeDelete().catch((err) => handleBridgeError(err, { pathHint: currentPath }));
+    } else {
+      setDeleteConfirmOpen(true);
+    }
+  };
+
+  const handleSend = async () => {
+    try {
+      const needsExport =
+        settings.galleryRemoveLocationOnExport ||
+        settings.galleryExportFormat === 'MOST_COMPATIBLE' ||
+        (capabilities.hasLivePhotoVideoOption && settings.galleryIncludeLivePhotoVideo) ||
+        currentPath.startsWith('ph:');
+      if (needsExport) {
+        const exported = await platform.gallery.prepareMediaForExport({
+          requestId: `send-${Date.now()}`,
+          paths: [currentPath],
+          format: settings.galleryExportFormat,
+          removeLocation: settings.galleryRemoveLocationOnExport,
+          includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
+        });
+        setModals((m) => ({ ...m, sendToDevicePaths: exported.preparedPaths }));
+      } else {
+        setModals((m) => ({ ...m, sendToDevicePaths: [currentPath] }));
+      }
+    } catch (err) {
+      handleBridgeError(err, { pathHint: currentPath });
+    }
+  };
 
   return (
     <div className="mf-overlay-screen mf-immersive" data-testid="media-viewer-screen">
@@ -77,7 +282,7 @@ export function MediaViewerScreen({
                 className="mf-icon-btn"
                 aria-label={t('zoom_out')}
                 style={{ color: '#ffffff' }}
-                onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                onClick={() => setClampedZoom(zoom - 0.5)}
               >
                 <ZoomOutIcon />
               </button>
@@ -86,7 +291,7 @@ export function MediaViewerScreen({
                 className="mf-icon-btn"
                 aria-label={t('zoom_in')}
                 style={{ color: '#ffffff' }}
-                onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
+                onClick={() => setClampedZoom(zoom + 0.5)}
               >
                 <ZoomInIcon />
               </button>
@@ -97,7 +302,11 @@ export function MediaViewerScreen({
             className="mf-icon-btn"
             aria-label={t('open_with')}
             style={{ color: '#ffffff' }}
-            onClick={() => void platform.vfs.openExternally({ path: currentPath, chooser: true })}
+            onClick={() =>
+              void platform.vfs
+                .openExternally({ path: currentPath, chooser: true })
+                .catch((err) => handleBridgeError(err, { pathHint: currentPath }))
+            }
           >
             <OpenExternalIcon />
           </button>
@@ -106,6 +315,7 @@ export function MediaViewerScreen({
 
       <div
         className="mf-flex-1"
+        data-testid="media-viewer-stage"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -113,27 +323,42 @@ export function MediaViewerScreen({
           overflow: 'hidden',
           position: 'relative',
           padding: 16,
+          touchAction: 'none',
         }}
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
         onDoubleClick={() => {
-          if (!isVideo && !isAudio) setZoom((z) => (z > 1 ? 1 : 2.5));
+          if (!isVideo && !isAudio) setClampedZoom(zoom > 1 ? 1 : 2.5);
         }}
       >
         {isVideo ? (
-          capabilities.useNativeVideoPlayer || videoError || !platform.isNative ? (
+          !stream ? (
+            <div className="mf-text-muted">{t('refresh')}…</div>
+          ) : capabilities.useNativeVideoPlayer || videoError || !platform.isNative ? (
             <div className="mf-flex-col" style={{ alignItems: 'center', textAlign: 'center', maxWidth: 420 }}>
-              {stream && !platform.isNative && (
+              {!platform.isNative && stream.url.startsWith('data:image/') && (
                 <img
                   src={stream.url}
                   alt={fileName}
                   style={{ maxWidth: '100%', maxHeight: '55vh', borderRadius: 12 }}
                 />
               )}
-              {videoError && <span className="mf-text-muted">{t('video_playback_error')}</span>}
+              {videoError && (
+                <span className="mf-text-muted" data-testid="media-viewer-video-error">
+                  {t('video_playback_error')}
+                </span>
+              )}
               <div className="mf-flex-row">
                 <button
                   type="button"
                   className="mf-btn mf-btn-primary"
-                  onClick={() => void platform.vfs.presentNativeVideoPlayer({ path: currentPath })}
+                  onClick={() =>
+                    void platform.vfs
+                      .presentNativeVideoPlayer({ path: currentPath })
+                      .catch((err) => handleBridgeError(err, { pathHint: currentPath }))
+                  }
                 >
                   <PlayIcon size={16} />
                   <span>{t('native_video_player')}</span>
@@ -141,7 +366,11 @@ export function MediaViewerScreen({
                 <button
                   type="button"
                   className="mf-btn mf-btn-outlined"
-                  onClick={() => void platform.vfs.openExternally({ path: currentPath, chooser: true })}
+                  onClick={() =>
+                    void platform.vfs
+                      .openExternally({ path: currentPath, chooser: true })
+                      .catch((err) => handleBridgeError(err, { pathHint: currentPath }))
+                  }
                 >
                   {t('open_with')}
                 </button>
@@ -149,8 +378,9 @@ export function MediaViewerScreen({
             </div>
           ) : (
             <video
-              key={stream?.url}
-              src={stream?.url}
+              key={`${currentPath}:${stream.url}`}
+              data-testid="media-viewer-video"
+              src={stream.url}
               controls
               playsInline
               style={{ maxWidth: '100%', maxHeight: '100%' }}
@@ -158,18 +388,22 @@ export function MediaViewerScreen({
             />
           )
         ) : isAudio ? (
-          <audio key={stream?.url} src={stream?.url} controls />
+          stream ? (
+            <audio key={`${currentPath}:${stream.url}`} src={stream.url} controls />
+          ) : null
         ) : (
           stream && (
             <img
+              data-testid="media-viewer-image"
               src={stream.url}
               alt={fileName}
+              draggable={false}
               style={{
                 maxWidth: '100%',
                 maxHeight: '100%',
                 objectFit: 'contain',
-                transform: `scale(${zoom})`,
-                transition: 'transform 160ms ease',
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transition: dragRef.current ? 'none' : 'transform 160ms ease',
               }}
             />
           )
@@ -180,20 +414,22 @@ export function MediaViewerScreen({
             <button
               type="button"
               className="mf-btn mf-btn-tonal mf-btn-sm"
+              data-testid="media-viewer-prev-btn"
               disabled={index === 0}
               style={{ position: 'absolute', left: 12 }}
-              onClick={() => setIndex((i) => Math.max(0, i - 1))}
+              onClick={goPrev}
             >
-              Prev
+              {t('prev')}
             </button>
             <button
               type="button"
               className="mf-btn mf-btn-tonal mf-btn-sm"
+              data-testid="media-viewer-next-btn"
               disabled={index >= paths.length - 1}
               style={{ position: 'absolute', right: 12 }}
-              onClick={() => setIndex((i) => Math.min(paths.length - 1, i + 1))}
+              onClick={goNext}
             >
-              Next
+              {t('next')}
             </button>
           </>
         )}
@@ -204,7 +440,7 @@ export function MediaViewerScreen({
           type="button"
           className="mf-action-col"
           style={{ color: '#ffffff' }}
-          onClick={() => setModals((m) => ({ ...m, sendToDevicePaths: [currentPath] }))}
+          onClick={() => void handleSend()}
         >
           <SendIcon size={19} />
           <span>{t('send')}</span>
@@ -213,7 +449,8 @@ export function MediaViewerScreen({
           type="button"
           className="mf-action-col"
           style={{ color: '#ffffff' }}
-          onClick={() => void platform.vfs.shareItems({ paths: [currentPath] })}
+          data-testid="media-viewer-share-btn"
+          onClick={() => void handleShare()}
         >
           <ShareIcon size={19} />
           <span>{t('share')}</span>
@@ -231,16 +468,20 @@ export function MediaViewerScreen({
         <button
           type="button"
           className="mf-action-col mf-danger"
-          onClick={async () => {
-            await platform.gallery.deleteMediaItems({ paths: [currentPath] });
-            showSnackbar(t('delete'));
-            onClose();
-          }}
+          data-testid="media-viewer-delete-btn"
+          onClick={handleDeleteClick}
         >
           <DeleteIcon size={19} />
           <span>{t('delete')}</span>
         </button>
       </div>
+
+      <DeleteConfirmDialog
+        open={deleteConfirmOpen}
+        paths={[currentPath]}
+        onClose={() => setDeleteConfirmOpen(false)}
+        onConfirm={executeDelete}
+      />
     </div>
   );
 }

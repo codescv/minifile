@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   NEARBY_COPY_EN,
   conflictPolicyDefaultLabel,
+  displayNameOfVfsPath,
   nearbyHeaderStatus,
   transferEmptyState,
   type ConflictPolicy,
+  type VfsNodeDto,
+  type VfsPathString,
 } from '@minifile/platform';
 import { useApp } from '../app/AppContext.js';
 import {
@@ -12,8 +15,10 @@ import {
   CopyIcon,
   ExpandLessIcon,
   ExpandMoreIcon,
+  FolderIcon,
   RefreshIcon,
   SmartphoneIcon,
+  StarIcon,
   VisibilityIcon,
   VisibilityOffIcon,
   WifiIcon,
@@ -26,9 +31,13 @@ export function TransferScreen({ active }: { active: boolean }) {
     platform,
     capabilities,
     settings,
+    volumes,
+    primaryBasePath,
+    favorites,
     transferSnapshot,
     updateSettings,
     showSnackbar,
+    handleBridgeError,
     t,
   } = useApp();
 
@@ -48,6 +57,11 @@ export function TransferScreen({ active }: { active: boolean }) {
   const [ftpPassRevealed, setFtpPassRevealed] = useState(false);
   const [httpPinOpen, setHttpPinOpen] = useState(false);
   const [httpPinDraft, setHttpPinDraft] = useState('');
+
+  // P1-19: Share Root picker dialog state
+  const [shareRootOpen, setShareRootOpen] = useState(false);
+  const [shareRootBrowsing, setShareRootBrowsing] = useState<VfsPathString | null>(null);
+  const [shareRootSubfolders, setShareRootSubfolders] = useState<VfsNodeDto[]>([]);
 
   useEffect(() => {
     void platform.transfer.setPeerBrowsingActive({ active }).catch(() => {});
@@ -71,6 +85,34 @@ export function TransferScreen({ active }: { active: boolean }) {
     return () => setHttpPinDraft('');
   }, [httpPinOpen]);
 
+  useEffect(() => {
+    if (!shareRootOpen) {
+      setShareRootBrowsing(null);
+      setShareRootSubfolders([]);
+    }
+  }, [shareRootOpen]);
+
+  useEffect(() => {
+    if (!shareRootBrowsing) return;
+    let mounted = true;
+    void platform.vfs
+      .listDirectory({
+        path: shareRootBrowsing,
+        includeHidden: settings.showHidden,
+        limit: 200,
+        offset: 0,
+      })
+      .then((res) => {
+        if (mounted) setShareRootSubfolders(res.items.filter((n) => n.isDirectory));
+      })
+      .catch((err) => {
+        if (mounted) handleBridgeError(err, { pathHint: shareRootBrowsing });
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [shareRootBrowsing, platform, settings.showHidden, handleBridgeError]);
+
   const snap = transferSnapshot;
   const server = snap?.server;
   const peers = snap?.peers ?? [];
@@ -78,6 +120,7 @@ export function TransferScreen({ active }: { active: boolean }) {
   const fileSharingOn = Boolean(server?.httpRunning || server?.ftpRunning);
   const sharedReadOnly = settings.httpReadOnly || settings.ftpReadOnly;
   const headerBadge = nearbyHeaderStatus(ble, Boolean(server?.httpRunning), sharedReadOnly);
+  const effectiveShareRoot = settings.httpRoot || settings.ftpRoot || primaryBasePath;
 
   const handleAddPeer = async () => {
     if (!manualAddress.trim()) return;
@@ -85,7 +128,17 @@ export function TransferScreen({ active }: { active: boolean }) {
       await platform.transfer.addPeerByAddress({ rawAddress: manualAddress.trim() });
       setManualAddress('');
     } catch (err) {
-      showSnackbar(err instanceof Error ? err.message : String(err));
+      handleBridgeError(err);
+    }
+  };
+
+  const applyShareRoot = async (rootPath: VfsPathString) => {
+    try {
+      await updateSettings({ httpRoot: rootPath, ftpRoot: rootPath });
+      setShareRootOpen(false);
+      showSnackbar(`${t('share_root')}: ${displayNameOfVfsPath(rootPath)}`);
+    } catch (err) {
+      handleBridgeError(err, { pathHint: rootPath });
     }
   };
 
@@ -110,7 +163,11 @@ export function TransferScreen({ active }: { active: boolean }) {
               <strong>{t('discoverable')}</strong>
               <SwitchControl
                 checked={settings.peerDiscoverable}
-                onChange={(enabled) => void platform.transfer.setDiscoverable({ enabled })}
+                onChange={(enabled) =>
+                  void platform.transfer
+                    .setDiscoverable({ enabled })
+                    .catch((err) => handleBridgeError(err))
+                }
                 label={t('discoverable')}
               />
             </div>
@@ -121,7 +178,11 @@ export function TransferScreen({ active }: { active: boolean }) {
                 <button
                   type="button"
                   className="mf-btn mf-btn-tonal mf-btn-sm"
-                  onClick={() => void platform.transfer.requestNearbyPermissions()}
+                  onClick={() =>
+                    void platform.transfer
+                      .requestNearbyPermissions()
+                      .catch((err) => handleBridgeError(err))
+                  }
                 >
                   {t('allow')}
                 </button>
@@ -149,7 +210,9 @@ export function TransferScreen({ active }: { active: boolean }) {
                         type="button"
                         className="mf-btn mf-btn-tonal mf-btn-sm"
                         onClick={() =>
-                          void platform.transfer.pickAndSendToPeer({ peerId: peer.id, source: 'FILES' })
+                          void platform.transfer
+                            .pickAndSendToPeer({ peerId: peer.id, source: 'FILES' })
+                            .catch((err) => handleBridgeError(err))
                         }
                       >
                         {t('send')}
@@ -160,16 +223,21 @@ export function TransferScreen({ active }: { active: boolean }) {
                             id: 'send-photos',
                             label: t('photos_and_videos'),
                             onClick: () =>
-                              void platform.transfer.pickAndSendToPeer({
-                                peerId: peer.id,
-                                source: 'PHOTOS',
-                              }),
+                              void platform.transfer
+                                .pickAndSendToPeer({
+                                  peerId: peer.id,
+                                  source: 'PHOTOS',
+                                })
+                                .catch((err) => handleBridgeError(err)),
                           },
                           {
                             id: 'forget',
                             label: t('forget_device'),
                             danger: true,
-                            onClick: () => void platform.transfer.forgetPeer({ peerId: peer.id }),
+                            onClick: () =>
+                              void platform.transfer
+                                .forgetPeer({ peerId: peer.id })
+                                .catch((err) => handleBridgeError(err)),
                           },
                         ]}
                       />
@@ -200,7 +268,9 @@ export function TransferScreen({ active }: { active: boolean }) {
                 type="button"
                 className="mf-icon-btn"
                 aria-label={t('scan_this_network')}
-                onClick={() => void platform.transfer.scanSubnet()}
+                onClick={() =>
+                  void platform.transfer.scanSubnet().catch((err) => handleBridgeError(err))
+                }
               >
                 <RefreshIcon size={18} />
               </button>
@@ -231,7 +301,11 @@ export function TransferScreen({ active }: { active: boolean }) {
               </div>
               <SwitchControl
                 checked={fileSharingOn}
-                onChange={(enabled) => void platform.transfer.setFileSharingEnabled({ enabled })}
+                onChange={(enabled) =>
+                  void platform.transfer
+                    .setFileSharingEnabled({ enabled })
+                    .catch((err) => handleBridgeError(err))
+                }
                 label={t('file_server_title')}
               />
             </div>
@@ -280,11 +354,28 @@ export function TransferScreen({ active }: { active: boolean }) {
 
             <hr className="mf-divider" />
 
+            {/* P1-19: Share Root picker row */}
+            <div className="mf-flex-between" data-testid="share-root-row">
+              <span>{t('share_root')}</span>
+              <button
+                type="button"
+                className="mf-btn mf-btn-text mf-btn-sm mf-truncate"
+                data-testid="share-root-btn"
+                onClick={() => setShareRootOpen(true)}
+              >
+                {displayNameOfVfsPath(effectiveShareRoot)}
+              </button>
+            </div>
+
             <div className="mf-flex-between">
               <span>{t('read_only')}</span>
               <SwitchControl
                 checked={sharedReadOnly}
-                onChange={(v) => void updateSettings({ httpReadOnly: v, ftpReadOnly: v })}
+                onChange={(v) =>
+                  void updateSettings({ httpReadOnly: v, ftpReadOnly: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('read_only')}
               />
             </div>
@@ -380,7 +471,11 @@ export function TransferScreen({ active }: { active: boolean }) {
               <span>{t('require_approval')}</span>
               <SwitchControl
                 checked={settings.peerConfirmReceive}
-                onChange={(v) => void updateSettings({ peerConfirmReceive: v })}
+                onChange={(v) =>
+                  void updateSettings({ peerConfirmReceive: v }).catch((err) =>
+                    handleBridgeError(err),
+                  )
+                }
                 label={t('require_approval')}
               />
             </div>
@@ -404,7 +499,9 @@ export function TransferScreen({ active }: { active: boolean }) {
               <button
                 type="button"
                 className="mf-btn mf-btn-text mf-btn-sm"
-                onClick={() => void platform.transfer.clearActivityLog()}
+                onClick={() =>
+                  void platform.transfer.clearActivityLog().catch((err) => handleBridgeError(err))
+                }
               >
                 {t('clear')}
               </button>
@@ -422,6 +519,98 @@ export function TransferScreen({ active }: { active: boolean }) {
         </section>
       </div>
 
+      {/* Share Root Picker Modal (P1-19) */}
+      <ModalDialog
+        open={shareRootOpen}
+        title={t('share_root')}
+        onClose={() => setShareRootOpen(false)}
+        testId="share-root-dialog"
+      >
+        <span className="mf-text-muted">{t('share_root_desc')}</span>
+        {shareRootBrowsing ? (
+          <div className="mf-flex-col">
+            <div className="mf-flex-between">
+              <span className="mf-mono mf-text-muted mf-truncate">{shareRootBrowsing}</span>
+              <button
+                type="button"
+                className="mf-btn mf-btn-text mf-btn-sm"
+                onClick={() => setShareRootBrowsing(null)}
+              >
+                {t('back')}
+              </button>
+            </div>
+            {shareRootSubfolders.map((sub) => (
+              <button
+                key={sub.path}
+                type="button"
+                className="mf-row"
+                onClick={() => setShareRootBrowsing(sub.path)}
+              >
+                <span className="mf-row-leading mf-folder">
+                  <FolderIcon size={18} />
+                </span>
+                <span className="mf-row-title">{sub.name}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className="mf-btn mf-btn-primary"
+              onClick={() => void applyShareRoot(shareRootBrowsing)}
+            >
+              {t('save')}
+            </button>
+          </div>
+        ) : (
+          <div className="mf-flex-col">
+            {volumes
+              .filter((v) => v.rootPath)
+              .map((vol) => (
+                <button
+                  key={vol.id}
+                  type="button"
+                  className={`mf-row${effectiveShareRoot === vol.rootPath ? ' mf-selected' : ''}`}
+                  data-testid={`share-root-vol-${vol.id}`}
+                  onClick={() => void applyShareRoot(vol.rootPath!)}
+                >
+                  <span className="mf-row-leading mf-folder">
+                    <FolderIcon size={18} />
+                  </span>
+                  <div className="mf-row-body">
+                    <span className="mf-row-title">{vol.name}</span>
+                    <span className="mf-row-subtitle">{vol.rootPath}</span>
+                  </div>
+                </button>
+              ))}
+            {favorites
+              .filter((f) => f.isDirectory)
+              .map((fav) => (
+                <button
+                  key={fav.id}
+                  type="button"
+                  className={`mf-row${effectiveShareRoot === fav.path ? ' mf-selected' : ''}`}
+                  data-testid={`share-root-fav-${fav.id}`}
+                  onClick={() => void applyShareRoot(fav.path)}
+                >
+                  <span className="mf-row-leading mf-folder">
+                    <StarIcon size={18} />
+                  </span>
+                  <div className="mf-row-body">
+                    <span className="mf-row-title">{fav.name}</span>
+                    <span className="mf-row-subtitle">{fav.path}</span>
+                  </div>
+                </button>
+              ))}
+            <button
+              type="button"
+              className="mf-btn mf-btn-outlined mf-btn-sm"
+              onClick={() => setShareRootBrowsing(primaryBasePath)}
+            >
+              {t('choose_another_folder')}
+            </button>
+          </div>
+        )}
+      </ModalDialog>
+
       {/* Modals */}
       <ModalDialog
         open={deviceNameOpen}
@@ -436,10 +625,14 @@ export function TransferScreen({ active }: { active: boolean }) {
               type="button"
               className="mf-btn mf-btn-primary"
               onClick={async () => {
-                if (deviceNameDraft.trim()) {
-                  await updateSettings({ peerDeviceName: deviceNameDraft.trim() });
+                try {
+                  if (deviceNameDraft.trim()) {
+                    await updateSettings({ peerDeviceName: deviceNameDraft.trim() });
+                  }
+                  setDeviceNameOpen(false);
+                } catch (err) {
+                  handleBridgeError(err);
                 }
-                setDeviceNameOpen(false);
               }}
             >
               {t('save')}
@@ -462,8 +655,12 @@ export function TransferScreen({ active }: { active: boolean }) {
               type="button"
               className={`mf-segmented-btn${settings.peerConflictPolicy === pol ? ' mf-active' : ''}`}
               onClick={async () => {
-                await updateSettings({ peerConflictPolicy: pol });
-                setConflictOpen(false);
+                try {
+                  await updateSettings({ peerConflictPolicy: pol });
+                  setConflictOpen(false);
+                } catch (err) {
+                  handleBridgeError(err);
+                }
               }}
             >
               {pol === 'RENAME' ? t('rename') : pol === 'OVERWRITE' ? t('overwrite') : t('skip')}
@@ -487,8 +684,12 @@ export function TransferScreen({ active }: { active: boolean }) {
               onClick={async () => {
                 const n = Number(portDraft);
                 if (Number.isInteger(n) && n >= 1024 && n <= 65535) {
-                  await updateSettings(portDialog === 'http' ? { httpPort: n } : { ftpPort: n });
-                  setPortDialog(null);
+                  try {
+                    await updateSettings(portDialog === 'http' ? { httpPort: n } : { ftpPort: n });
+                    setPortDialog(null);
+                  } catch (err) {
+                    handleBridgeError(err);
+                  }
                 }
               }}
             >
@@ -518,12 +719,16 @@ export function TransferScreen({ active }: { active: boolean }) {
               type="button"
               className="mf-btn mf-btn-primary"
               onClick={async () => {
-                await updateSettings(
-                  { ftpAnonymous: ftpAnonDraft, ftpUsername: ftpUserDraft.trim() || 'minifile' },
-                  ftpPassDraft ? { ftpPassword: ftpPassDraft } : undefined,
-                );
-                setFtpPassDraft('');
-                setFtpAuthOpen(false);
+                try {
+                  await updateSettings(
+                    { ftpAnonymous: ftpAnonDraft, ftpUsername: ftpUserDraft.trim() || 'minifile' },
+                    ftpPassDraft ? { ftpPassword: ftpPassDraft } : undefined,
+                  );
+                  setFtpPassDraft('');
+                  setFtpAuthOpen(false);
+                } catch (err) {
+                  handleBridgeError(err);
+                }
               }}
             >
               {t('save')}
@@ -563,14 +768,18 @@ export function TransferScreen({ active }: { active: boolean }) {
                 className="mf-icon-btn"
                 aria-label={ftpPassRevealed ? t('hide_password') : t('show_password')}
                 onClick={async () => {
-                  if (ftpPassRevealed) {
-                    setFtpPassRevealed(false);
-                  } else {
-                    if (!ftpPassDraft && settings.hasFtpPassword) {
-                      const res = await platform.system.revealLocalFtpPassword();
-                      setFtpPassDraft(res.password);
+                  try {
+                    if (ftpPassRevealed) {
+                      setFtpPassRevealed(false);
+                    } else {
+                      if (!ftpPassDraft && settings.hasFtpPassword) {
+                        const res = await platform.system.revealLocalFtpPassword();
+                        setFtpPassDraft(res.password);
+                      }
+                      setFtpPassRevealed(true);
                     }
-                    setFtpPassRevealed(true);
+                  } catch (err) {
+                    handleBridgeError(err);
                   }
                 }}
               >
@@ -592,8 +801,12 @@ export function TransferScreen({ active }: { active: boolean }) {
                 type="button"
                 className="mf-btn mf-btn-text"
                 onClick={async () => {
-                  await updateSettings({}, { clearHttpPin: true });
-                  setHttpPinOpen(false);
+                  try {
+                    await updateSettings({}, { clearHttpPin: true });
+                    setHttpPinOpen(false);
+                  } catch (err) {
+                    handleBridgeError(err);
+                  }
                 }}
               >
                 {t('clear')}
@@ -603,11 +816,15 @@ export function TransferScreen({ active }: { active: boolean }) {
               type="button"
               className="mf-btn mf-btn-primary"
               onClick={async () => {
-                if (httpPinDraft.trim()) {
-                  await updateSettings({}, { httpPin: httpPinDraft.trim() });
+                try {
+                  if (httpPinDraft.trim()) {
+                    await updateSettings({}, { httpPin: httpPinDraft.trim() });
+                  }
+                  setHttpPinDraft('');
+                  setHttpPinOpen(false);
+                } catch (err) {
+                  handleBridgeError(err);
                 }
-                setHttpPinDraft('');
-                setHttpPinOpen(false);
               }}
             >
               {t('save')}

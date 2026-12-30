@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GALLERY_SNAPSHOT_DEFAULT_LIMIT,
+  resolveThumbSrc,
+  type GalleryAlbumDto,
   type GalleryFilterKind,
   type GalleryItemDto,
   type GalleryScopeDto,
   type GallerySnapshotHeaderDto,
   type PhotoAuthStatus,
   type TimelineSectionDto,
+  type VfsPathString,
 } from '@minifile/platform';
 import { useApp } from '../app/AppContext.js';
+import { DeleteConfirmDialog } from '../components/FileDialogs.js';
 import {
   GalleryGroupSheet,
   MediaExportOptionsSheet,
@@ -22,7 +26,7 @@ import {
   VisibilityOffIcon,
 } from '../components/Icons.js';
 import { MediaGrid } from '../components/MediaGrid.js';
-import { OverflowMenu, TopAppBar } from '../components/Primitives.js';
+import { OverflowMenu, TopAppBar, type DropdownMenuItemDef } from '../components/Primitives.js';
 import { SelectionBottomBar, SelectionTopBar } from '../components/SelectionBars.js';
 
 export function GalleryScreen({
@@ -42,6 +46,8 @@ export function GalleryScreen({
     platform,
     capabilities,
     settings,
+    hasMediaLocation,
+    requestMediaLocation,
     nav,
     setModals,
     updateSettings,
@@ -51,7 +57,8 @@ export function GalleryScreen({
     setSelection,
     clearSelection,
     putClipboard,
-    showSnackbar,
+    handleBridgeError,
+    registerBackHandler,
     t,
   } = useApp();
 
@@ -63,13 +70,39 @@ export function GalleryScreen({
   const [groupSheetOpen, setGroupSheetOpen] = useState(false);
   const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const [renamingPlace, setRenamingPlace] = useState<{ clusterId: string; title: string } | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [activeAlbum, setActiveAlbum] = useState<GalleryAlbumDto | null>(null);
 
   const prevSnapRef = useRef<string | null>(null);
+
+  // Reset album drill-in when leaving ALBUM group mode
+  useEffect(() => {
+    if (settings.galleryGroupBy !== 'ALBUM') {
+      setActiveAlbum(null);
+    }
+  }, [settings.galleryGroupBy]);
+
+  // Back button exits album drill-in before leaving Gallery
+  useEffect(() => {
+    if (!activeAlbum) return;
+    return registerBackHandler(() => {
+      setActiveAlbum(null);
+      return true;
+    });
+  }, [activeAlbum, registerBackHandler]);
+
+  const effectiveScope = useMemo<GalleryScopeDto>(
+    () =>
+      settings.galleryGroupBy === 'ALBUM' && activeAlbum
+        ? { kind: 'ALBUM', albumId: activeAlbum.id }
+        : scope,
+    [settings.galleryGroupBy, activeAlbum, scope],
+  );
 
   const loadScope = useCallback(async () => {
     setLoading(true);
     try {
-      if (capabilities.hasPhotoKitLibrary && scope.kind === 'LIBRARY') {
+      if (capabilities.hasPhotoKitLibrary && effectiveScope.kind === 'LIBRARY') {
         const auth = await platform.gallery.getPhotoAuthStatus();
         setPhotoAuth(auth.status);
         if (auth.status === 'notDetermined' || auth.status === 'denied' || auth.status === 'restricted') {
@@ -82,9 +115,9 @@ export function GalleryScreen({
       const reqId = `gal-${Date.now()}`;
       const res = await platform.gallery.openGalleryScope({
         requestId: reqId,
-        scope,
+        scope: effectiveScope,
         filter,
-        groupBy: settings.galleryGroupBy,
+        groupBy: activeAlbum ? 'DAY' : settings.galleryGroupBy,
         videoSort: settings.galleryVideoSort,
         includeHidden: settings.showHidden,
         initialLimit: GALLERY_SNAPSHOT_DEFAULT_LIMIT,
@@ -98,17 +131,21 @@ export function GalleryScreen({
       const map = new Map<number, GalleryItemDto>();
       res.initialItems.forEach((item, idx) => map.set(idx, item));
       setItemsByIndex(map);
+    } catch (err) {
+      handleBridgeError(err);
     } finally {
       setLoading(false);
     }
   }, [
     capabilities.hasPhotoKitLibrary,
-    scope,
+    effectiveScope,
+    activeAlbum,
     filter,
     settings.galleryGroupBy,
     settings.galleryVideoSort,
     settings.showHidden,
     platform,
+    handleBridgeError,
   ]);
 
   useEffect(() => {
@@ -134,42 +171,54 @@ export function GalleryScreen({
 
   const loadMore = async () => {
     if (!header || itemsByIndex.size >= header.totalCount) return;
-    const res = await platform.gallery.getGalleryItems({
-      snapshotId: header.snapshotId,
-      offset: itemsByIndex.size,
-      limit: GALLERY_SNAPSHOT_DEFAULT_LIMIT,
-    });
-    setItemsByIndex((prev) => {
-      const next = new Map(prev);
-      res.items.forEach((item, i) => next.set(prev.size + i, item));
-      return next;
-    });
+    try {
+      const res = await platform.gallery.getGalleryItems({
+        snapshotId: header.snapshotId,
+        offset: itemsByIndex.size,
+        limit: GALLERY_SNAPSHOT_DEFAULT_LIMIT,
+      });
+      setItemsByIndex((prev) => {
+        const next = new Map(prev);
+        res.items.forEach((item, i) => next.set(prev.size + i, item));
+        return next;
+      });
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   const selectRange = async (start: number, endInclusive: number) => {
     if (!header) return;
-    const { paths } = await platform.gallery.getGallerySnapshotPaths({
-      snapshotId: header.snapshotId,
-      ranges: [{ start, end: endInclusive + 1 }],
-    });
-    const next = new Set(nav.selectedPaths);
-    for (const p of paths) next.add(p);
-    setSelection(next);
+    try {
+      const { paths } = await platform.gallery.getGallerySnapshotPaths({
+        snapshotId: header.snapshotId,
+        ranges: [{ start, end: endInclusive + 1 }],
+      });
+      const next = new Set(nav.selectedPaths);
+      for (const p of paths) next.add(p);
+      setSelection(next);
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   const toggleSectionSelect = async (section: TimelineSectionDto) => {
     if (!header) return;
-    const { paths } = await platform.gallery.getGallerySnapshotPaths({
-      snapshotId: header.snapshotId,
-      ranges: [{ start: section.startIndex, end: section.startIndex + section.count }],
-    });
-    const allSelected = paths.every((p) => nav.selectedPaths.has(p));
-    const next = new Set(nav.selectedPaths);
-    for (const p of paths) {
-      if (allSelected) next.delete(p);
-      else next.add(p);
+    try {
+      const { paths } = await platform.gallery.getGallerySnapshotPaths({
+        snapshotId: header.snapshotId,
+        ranges: [{ start: section.startIndex, end: section.startIndex + section.count }],
+      });
+      const allSelected = paths.every((p) => nav.selectedPaths.has(p));
+      const next = new Set(nav.selectedPaths);
+      for (const p of paths) {
+        if (allSelected) next.delete(p);
+        else next.add(p);
+      }
+      setSelection(next);
+    } catch (err) {
+      handleBridgeError(err);
     }
-    setSelection(next);
   };
 
   const selectionMode = nav.selectedPaths.size > 0;
@@ -177,20 +226,91 @@ export function GalleryScreen({
 
   const handleSelectAll = async () => {
     if (!header) return;
-    const { paths } = await platform.gallery.getGallerySnapshotPaths({
-      snapshotId: header.snapshotId,
-      ranges: [{ start: 0, end: header.totalCount }],
-    });
-    setSelection(paths);
+    try {
+      const { paths } = await platform.gallery.getGallerySnapshotPaths({
+        snapshotId: header.snapshotId,
+        ranges: [{ start: 0, end: header.totalCount }],
+      });
+      setSelection(paths);
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   const handleInvert = async () => {
     if (!header) return;
-    const { paths } = await platform.gallery.getGallerySnapshotPaths({
-      snapshotId: header.snapshotId,
-      ranges: [{ start: 0, end: header.totalCount }],
+    try {
+      const { paths } = await platform.gallery.getGallerySnapshotPaths({
+        snapshotId: header.snapshotId,
+        ranges: [{ start: 0, end: header.totalCount }],
+      });
+      setSelection(paths.filter((p) => !nav.selectedPaths.has(p)));
+    } catch (err) {
+      handleBridgeError(err);
+    }
+  };
+
+  const prepareIfNeeded = async (paths: readonly VfsPathString[], forceForPhotoKit: boolean) => {
+    const hasPhotoKitPaths = paths.some((p) => p.startsWith('ph:'));
+    const needsExport =
+      (forceForPhotoKit && hasPhotoKitPaths) ||
+      settings.galleryRemoveLocationOnExport ||
+      settings.galleryExportFormat === 'MOST_COMPATIBLE' ||
+      (capabilities.hasLivePhotoVideoOption && settings.galleryIncludeLivePhotoVideo);
+    if (!needsExport) return [...paths];
+    const exported = await platform.gallery.prepareMediaForExport({
+      requestId: `exp-${Date.now()}`,
+      paths: [...paths],
+      format: settings.galleryExportFormat,
+      removeLocation: settings.galleryRemoveLocationOnExport,
+      includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
     });
-    setSelection(paths.filter((p) => !nav.selectedPaths.has(p)));
+    return exported.preparedPaths;
+  };
+
+  const handleClipboardTransfer = async (mode: 'COPY' | 'MOVE') => {
+    try {
+      const prepared = await prepareIfNeeded(selectedArray, true);
+      putClipboard(prepared, mode);
+    } catch (err) {
+      handleBridgeError(err);
+    }
+  };
+
+  const handleShare = async () => {
+    try {
+      const pathsToShare = await prepareIfNeeded(selectedArray, true);
+      await platform.vfs.shareItems({ paths: pathsToShare });
+    } catch (err) {
+      handleBridgeError(err);
+    }
+  };
+
+  const handleSend = async () => {
+    try {
+      const pathsToSend = await prepareIfNeeded(selectedArray, true);
+      setModals((m) => ({ ...m, sendToDevicePaths: pathsToSend }));
+    } catch (err) {
+      handleBridgeError(err);
+    }
+  };
+
+  const executeDelete = async () => {
+    await platform.gallery.deleteMediaItems({ paths: selectedArray });
+    clearSelection();
+    void loadScope();
+  };
+
+  const handleDeleteClick = () => {
+    const allPhotoKit =
+      capabilities.hasPhotoKitLibrary &&
+      selectedArray.length > 0 &&
+      selectedArray.every((p) => p.startsWith('ph:'));
+    if (allPhotoKit) {
+      void executeDelete().catch((err) => handleBridgeError(err));
+    } else {
+      setDeleteConfirmOpen(true);
+    }
   };
 
   const groupLabel =
@@ -206,6 +326,51 @@ export function GalleryScreen({
               ? t('gallery_group_album')
               : t('gallery_group_folder');
 
+  const showAlbumsGrid =
+    settings.galleryGroupBy === 'ALBUM' &&
+    !activeAlbum &&
+    Boolean(header?.albums && header.albums.length > 0);
+
+  const firstItem = itemsByIndex.get(0);
+  const topBarMenuItems: DropdownMenuItemDef[] = [
+    {
+      id: 'select-items',
+      label: t('select_items'),
+      disabled: !firstItem || showAlbumsGrid,
+      onClick: () => {
+        if (firstItem) toggleSelect(firstItem.path);
+      },
+    },
+    {
+      id: 'select-all',
+      label: t('select_all'),
+      disabled: !header || header.totalCount === 0 || showAlbumsGrid,
+      onClick: () => void handleSelectAll(),
+    },
+    ...(canSwitchToFiles && onSwitchToFiles
+      ? [
+          {
+            id: 'files-once',
+            label: t('view_as_files'),
+            onClick: () => void onSwitchToFiles(false),
+          },
+          {
+            id: 'always-files',
+            label: t('always_open_as_files'),
+            onClick: () => void onSwitchToFiles(true),
+          },
+        ]
+      : []),
+  ];
+
+  const handleBackAction = () => {
+    if (activeAlbum) {
+      setActiveAlbum(null);
+      return;
+    }
+    onBack();
+  };
+
   return (
     <div className="mf-pager-page" data-testid="gallery-screen">
       {selectionMode ? (
@@ -217,11 +382,21 @@ export function GalleryScreen({
         />
       ) : (
         <TopAppBar
-          title={title}
-          onBack={onBack}
+          title={activeAlbum ? activeAlbum.title : title}
+          onBack={handleBackAction}
           backLabel={t('back')}
           actions={
             <>
+              {!showAlbumsGrid && firstItem && (
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-text mf-btn-sm"
+                  data-testid="gallery-select-btn"
+                  onClick={() => toggleSelect(firstItem.path)}
+                >
+                  {t('select')}
+                </button>
+              )}
               {canSwitchToFiles && onSwitchToFiles && (
                 <button
                   type="button"
@@ -232,22 +407,7 @@ export function GalleryScreen({
                   <ListIcon />
                 </button>
               )}
-              {canSwitchToFiles && onSwitchToFiles && (
-                <OverflowMenu
-                  items={[
-                    {
-                      id: 'files-once',
-                      label: t('view_as_files'),
-                      onClick: () => void onSwitchToFiles(false),
-                    },
-                    {
-                      id: 'always-files',
-                      label: t('always_open_as_files'),
-                      onClick: () => void onSwitchToFiles(true),
-                    },
-                  ]}
-                />
-              )}
+              <OverflowMenu items={topBarMenuItems} label={t('more')} />
             </>
           }
         />
@@ -282,13 +442,17 @@ export function GalleryScreen({
       </div>
 
       {/* iOS PhotoKit Permission States */}
-      {capabilities.hasPhotoKitLibrary && scope.kind === 'LIBRARY' && photoAuth === 'limited' && (
+      {capabilities.hasPhotoKitLibrary && effectiveScope.kind === 'LIBRARY' && photoAuth === 'limited' && (
         <div className="mf-banner" style={{ margin: '0 12px 6px' }}>
           <span className="mf-flex-1">{t('photo_access_limited_banner')}</span>
           <button
             type="button"
             className="mf-btn mf-btn-tonal mf-btn-sm"
-            onClick={() => void platform.gallery.presentLimitedLibraryPicker()}
+            onClick={() =>
+              void platform.gallery
+                .presentLimitedLibraryPicker()
+                .catch((err) => handleBridgeError(err))
+            }
           >
             {t('select_more_photos')}
           </button>
@@ -296,7 +460,7 @@ export function GalleryScreen({
       )}
 
       {/* Direct Subfolders */}
-      {header && header.directSubfolders.length > 0 && (
+      {header && header.directSubfolders.length > 0 && !showAlbumsGrid && (
         <div className="mf-chip-scroll">
           {header.directSubfolders.map((sub) => (
             <button
@@ -344,7 +508,7 @@ export function GalleryScreen({
 
       {/* Body */}
       {capabilities.hasPhotoKitLibrary &&
-      scope.kind === 'LIBRARY' &&
+      effectiveScope.kind === 'LIBRARY' &&
       (photoAuth === 'notDetermined' || photoAuth === 'denied' || photoAuth === 'restricted') ? (
         <div className="mf-empty" data-testid="photokit-permission-card">
           <GalleryIcon size={44} />
@@ -360,9 +524,13 @@ export function GalleryScreen({
                 type="button"
                 className="mf-btn mf-btn-primary"
                 onClick={async () => {
-                  const res = await platform.gallery.requestPhotoAccess();
-                  setPhotoAuth(res.status);
-                  void loadScope();
+                  try {
+                    const res = await platform.gallery.requestPhotoAccess();
+                    setPhotoAuth(res.status);
+                    void loadScope();
+                  } catch (err) {
+                    handleBridgeError(err);
+                  }
                 }}
               >
                 {t('grant_access')}
@@ -371,10 +539,15 @@ export function GalleryScreen({
             <button
               type="button"
               className="mf-btn mf-btn-tonal"
+              data-testid="zero-perm-picker-btn"
               onClick={async () => {
-                const res = await platform.gallery.pickPhotosZeroPermission({});
-                if (res.pickedPaths.length > 0) {
-                  showSnackbar(`${t('pick_photos_zero_perm')}: ${res.pickedPaths.length}`);
+                try {
+                  const res = await platform.gallery.pickPhotosZeroPermission({});
+                  if (res.pickedPaths.length > 0) {
+                    setModals((m) => ({ ...m, sendToDevicePaths: res.pickedPaths }));
+                  }
+                } catch (err) {
+                  handleBridgeError(err);
                 }
               }}
             >
@@ -384,6 +557,36 @@ export function GalleryScreen({
         </div>
       ) : loading && itemsByIndex.size === 0 ? (
         <div className="mf-empty">{t('refresh')}…</div>
+      ) : showAlbumsGrid && header?.albums ? (
+        <div className="mf-scroll-flush">
+          <div className="mf-album-grid" data-testid="gallery-albums-grid">
+            {header.albums.map((album) => (
+              <button
+                key={album.id}
+                type="button"
+                className="mf-album-card"
+                data-testid={`album-card-${album.id}`}
+                onClick={() => setActiveAlbum(album)}
+              >
+                <div className="mf-album-cover">
+                  {album.coverMediaId ? (
+                    <img
+                      src={resolveThumbSrc(platform, album.coverMediaId, { px: 256 })}
+                      alt={album.title}
+                      className="mf-row-thumb"
+                    />
+                  ) : (
+                    <GalleryIcon size={32} />
+                  )}
+                </div>
+                <div className="mf-album-meta">
+                  <strong className="mf-truncate">{album.title}</strong>
+                  <span className="mf-text-muted">{t('items_count', album.count)}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
       ) : !header || header.totalCount === 0 ? (
         <div className="mf-empty">
           <GalleryIcon size={44} />
@@ -419,7 +622,7 @@ export function GalleryScreen({
         />
       )}
 
-      {header && header.nonMediaDirectCount > 0 && canSwitchToFiles && onSwitchToFiles && (
+      {header && header.nonMediaDirectCount > 0 && canSwitchToFiles && onSwitchToFiles && !showAlbumsGrid && (
         <button type="button" className="mf-row" onClick={() => void onSwitchToFiles(false)}>
           <ListIcon size={18} />
           <span className="mf-row-subtitle">{t('other_items_not_shown', header.nonMediaDirectCount)}</span>
@@ -428,27 +631,21 @@ export function GalleryScreen({
 
       {selectionMode && (
         <SelectionBottomBar
-          onCopy={() => putClipboard(selectedArray, 'COPY')}
-          onCut={() => putClipboard(selectedArray, 'MOVE')}
-          onDelete={async () => {
-            await platform.gallery.deleteMediaItems({ paths: selectedArray });
-            clearSelection();
-            void loadScope();
-          }}
-          onSend={async () => {
-            const exported = await platform.gallery.prepareMediaForExport({
-              requestId: `exp-${Date.now()}`,
-              paths: selectedArray,
-              format: settings.galleryExportFormat,
-              removeLocation: settings.galleryRemoveLocationOnExport,
-              includeLivePhotoVideo: settings.galleryIncludeLivePhotoVideo,
-            });
-            setModals((m) => ({ ...m, sendToDevicePaths: exported.preparedPaths }));
-          }}
-          onShare={() => void platform.vfs.shareItems({ paths: selectedArray })}
+          onCopy={() => void handleClipboardTransfer('COPY')}
+          onCut={() => void handleClipboardTransfer('MOVE')}
+          onDelete={handleDeleteClick}
+          onSend={() => void handleSend()}
+          onShare={() => void handleShare()}
           moreItems={[]}
         />
       )}
+
+      <DeleteConfirmDialog
+        open={deleteConfirmOpen}
+        paths={selectedArray}
+        onClose={() => setDeleteConfirmOpen(false)}
+        onConfirm={executeDelete}
+      />
 
       <GalleryGroupSheet
         open={groupSheetOpen}
@@ -458,7 +655,12 @@ export function GalleryScreen({
         showVideoSort={filter === 'VIDEOS'}
         showAlbumOption={capabilities.hasPhotoKitLibrary}
         onClose={() => setGroupSheetOpen(false)}
-        onChangeGroupBy={(galleryGroupBy) => void updateSettings({ galleryGroupBy })}
+        onChangeGroupBy={(galleryGroupBy) => {
+          if (galleryGroupBy === 'PLACE' && capabilities.platform === 'android' && !hasMediaLocation) {
+            void requestMediaLocation();
+          }
+          void updateSettings({ galleryGroupBy });
+        }}
         onChangeDensity={(galleryGridDensity) => void updateSettings({ galleryGridDensity })}
         onChangeVideoSort={(galleryVideoSort) => void updateSettings({ galleryVideoSort })}
       />
@@ -485,11 +687,15 @@ export function GalleryScreen({
         onClose={() => setRenamingPlace(null)}
         onSubmit={async (customName) => {
           if (!renamingPlace) return;
-          await platform.gallery.renamePlaceCluster({
-            clusterId: renamingPlace.clusterId,
-            customName,
-          });
-          void loadScope();
+          try {
+            await platform.gallery.renamePlaceCluster({
+              clusterId: renamingPlace.clusterId,
+              customName,
+            });
+            void loadScope();
+          } catch (err) {
+            handleBridgeError(err);
+          }
         }}
       />
     </div>

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   formatBytes,
   formatShortDate,
@@ -13,6 +14,9 @@ import {
   VisibilityOffIcon,
 } from './Icons.js';
 import { OverflowMenu, type DropdownMenuItemDef } from './Primitives.js';
+
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_TOLERANCE_PX = 8;
 
 export function FileListItem({
   node,
@@ -38,6 +42,45 @@ export function FileListItem({
   onToggleSelect: (shiftKey: boolean) => void;
 }) {
   const { platform, t } = useApp();
+  const lpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const clearLongPress = () => {
+    if (lpTimerRef.current) {
+      clearTimeout(lpTimerRef.current);
+      lpTimerRef.current = null;
+    }
+    lpOriginRef.current = null;
+  };
+
+  useEffect(() => clearLongPress, []);
+
+  const longPressHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if ((e.target as HTMLElement | null)?.closest('button.mf-row-leading, .mf-menu-anchor')) return;
+      clearLongPress();
+      suppressNextClickRef.current = false;
+      lpOriginRef.current = { x: e.clientX, y: e.clientY };
+      lpTimerRef.current = setTimeout(() => {
+        lpTimerRef.current = null;
+        suppressNextClickRef.current = true;
+        onToggleSelect(false);
+      }, LONG_PRESS_MS);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      const orig = lpOriginRef.current;
+      if (orig && lpTimerRef.current) {
+        if (Math.hypot(e.clientX - orig.x, e.clientY - orig.y) > LONG_PRESS_MOVE_TOLERANCE_PX) {
+          clearLongPress();
+        }
+      }
+    },
+    onPointerUp: () => clearLongPress(),
+    onPointerCancel: () => clearLongPress(),
+  };
+
   const thumbUrl =
     showThumbnails && node.thumbToken
       ? resolveThumbSrc(platform, node.thumbToken, { px: 128, v: node.lastModifiedMs })
@@ -51,14 +94,22 @@ export function FileListItem({
     return (
       <div
         className={`mf-grid-tile${selected ? ' mf-selected' : ''}${isCut ? ' mf-cut' : ''}`}
+        data-testid={`file-grid-${node.name}`}
         role="button"
         tabIndex={0}
+        {...longPressHandlers}
         onClick={(e) => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            e.preventDefault();
+            return;
+          }
           if (selectionMode || e.shiftKey) onToggleSelect(e.shiftKey);
           else onClick();
         }}
         onContextMenu={(e) => {
           e.preventDefault();
+          clearLongPress();
           onToggleSelect(e.shiftKey);
         }}
         onKeyDown={(e) => {
@@ -69,6 +120,11 @@ export function FileListItem({
           }
         }}
       >
+        {selectionMode && (
+          <span className={`mf-media-check${selected ? ' mf-checked' : ''}`}>
+            {selected && <CheckIcon size={13} />}
+          </span>
+        )}
         <div className="mf-grid-thumb">
           {thumbUrl ? (
             <img src={thumbUrl} alt={node.name} className="mf-row-thumb" loading="lazy" />
@@ -88,12 +144,19 @@ export function FileListItem({
       data-testid={`file-row-${node.name}`}
       role="button"
       tabIndex={0}
+      {...longPressHandlers}
       onClick={(e) => {
+        if (suppressNextClickRef.current) {
+          suppressNextClickRef.current = false;
+          e.preventDefault();
+          return;
+        }
         if (selectionMode || e.shiftKey) onToggleSelect(e.shiftKey);
         else onClick();
       }}
       onContextMenu={(e) => {
         e.preventDefault();
+        clearLongPress();
         onToggleSelect(e.shiftKey);
       }}
       onKeyDown={(e) => {

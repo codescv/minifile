@@ -4,7 +4,7 @@
  * and `@capacitor/app` lifecycle / back-button hooks.
  */
 
-import type { MiniFilePlatform, PluginListenerHandle } from '../contracts.js';
+import type { MiniFilePlatform, MiniFileSystemPlugin, PluginListenerHandle } from '../contracts.js';
 import {
   CapacitorApp,
   MiniFileGallery,
@@ -21,13 +21,36 @@ export interface NativeAppLifecycleHooks {
   onAppUrlOpen?: (url: string) => void;
 }
 
+/**
+ * Wraps the native `MiniFileSystem` Capacitor plugin proxy so platform-specific
+ * empty-object cancellations (e.g. Android `pickFeedbackImage` resolving `{}` on cancel)
+ * normalize cleanly to `null`.
+ */
+export function wrapSystemPluginForPlatform(raw: MiniFileSystemPlugin): MiniFileSystemPlugin {
+  return new Proxy(raw, {
+    get(target, prop, receiver) {
+      if (prop === 'pickFeedbackImage') {
+        return async () => {
+          const res = await target.pickFeedbackImage();
+          if (!res || typeof res.uri !== 'string' || res.uri.trim().length === 0) {
+            return null;
+          }
+          return res;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 export function createCapacitorPlatform(): MiniFilePlatform {
   return {
     isNative: isCapacitorNativeRuntime(),
     vfs: MiniFileVfs,
     gallery: MiniFileGallery,
     transfer: MiniFileTransfer,
-    system: MiniFileSystem,
+    system: wrapSystemPluginForPlatform(MiniFileSystem),
     ota: MiniFileOta,
   };
 }

@@ -15,7 +15,7 @@ export function SendToDeviceSheet({
   paths: readonly VfsPathString[] | null;
   onClose: () => void;
 }) {
-  const { platform, transferSnapshot, setModals, showSnackbar, t } = useApp();
+  const { platform, transferSnapshot, setModals, handleBridgeError, t } = useApp();
   const [manualAddress, setManualAddress] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -38,6 +38,8 @@ export function SendToDeviceSheet({
     try {
       await platform.transfer.sendPathsToPeer({ peerId, paths: [...paths] });
       onClose();
+    } catch (err) {
+      handleBridgeError(err);
     } finally {
       setBusy(false);
     }
@@ -51,7 +53,7 @@ export function SendToDeviceSheet({
       setManualAddress('');
       await handleSendToPeer(peer.id);
     } catch (err) {
-      showSnackbar(err instanceof Error ? err.message : String(err));
+      handleBridgeError(err);
       setBusy(false);
     }
   };
@@ -82,13 +84,17 @@ export function SendToDeviceSheet({
           className="mf-btn mf-btn-outlined mf-flex-1"
           data-testid="scan-qr-btn"
           onClick={async () => {
-            const res = await platform.transfer.scanQrCode({ title: NEARBY_COPY_EN.SCAN_QR_LABEL });
-            if (res.status === 'SCANNED' && res.rawText) {
-              await platform.transfer.handleQrPayload({ rawText: res.rawText });
-              onClose();
-            } else if (res.status === 'MANUAL') {
-              onClose();
-              setModals((m) => ({ ...m, qrManualFallbackOpen: true }));
+            try {
+              const res = await platform.transfer.scanQrCode({ title: NEARBY_COPY_EN.SCAN_QR_LABEL });
+              if (res.status === 'SCANNED' && res.rawText) {
+                await platform.transfer.handleQrPayload({ rawText: res.rawText });
+                onClose();
+              } else if (res.status === 'MANUAL') {
+                onClose();
+                setModals((m) => ({ ...m, qrManualFallbackOpen: true }));
+              }
+            } catch (err) {
+              handleBridgeError(err);
             }
           }}
         >

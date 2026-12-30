@@ -37,6 +37,7 @@ import {
   type HotspotJoinStateDto,
   type HotspotStateDto,
   type ICloudSignInStateDto,
+  type ImageEditRecipeDto,
   type IncomingConsentDto,
   type IncomingShareStateDto,
   type LineEndingKind,
@@ -643,6 +644,13 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
     pdfPages: 5,
     posixPermissions: 'rw-r--r--',
   });
+  registerNode(joinVfsChild(docsDir, 'spec-40pages.pdf'), {
+    isDirectory: false,
+    size: 6_420_000,
+    lastModifiedMs: baseTime - 4_000_000,
+    pdfPages: 40,
+    posixPermissions: 'rw-r--r--',
+  });
   registerNode(joinVfsChild(docsDir, 'project-backup.zip'), {
     isDirectory: false,
     size: 624_000,
@@ -911,6 +919,7 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
   const folderLensOverrides = new Map<VfsPathString, 'FILES' | 'GALLERY'>();
   const pdfLastPage = new Map<VfsPathString, number>();
   const pdfSessions = new Map<string, { path: VfsPathString; pageCount: number }>();
+  const savedImageRecipes = new Map<VfsPathString, ImageEditRecipeDto>();
 
   let nextId = 1;
   const genId = (prefix: string) => `${prefix}-${nextId++}`;
@@ -1401,7 +1410,14 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       activeOperations = activeOperations.filter((op) => op.id !== operationId);
       vfsBus.emit('operationProgress', { active: [...activeOperations] });
     },
-    async retryOperation() {},
+    async retryOperation({ operationId }) {
+      vfsBus.emit('operationCompleted', {
+        id: operationId,
+        kind: 'COPY',
+        message: `Retried operation ${operationId}`,
+        canRetry: false,
+      });
+    },
     async getActiveOperations() {
       return { operations: [...activeOperations] };
     },
@@ -1486,7 +1502,7 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
           sizeBytes,
           canWrite: Boolean(entry?.node.canWrite),
           hardViewerOnly: sizeBytes > 20 * 1024 * 1024,
-          truncated: false,
+          truncated: sizeBytes > 20 * 1024 * 1024,
         };
       }
       return {
@@ -1616,19 +1632,25 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
     },
     async pdfSearch({ sessionId, query }) {
       const q = query.trim();
-      if (!q || !pdfSessions.has(sessionId)) return { matches: [] };
+      const sess = pdfSessions.get(sessionId);
+      if (!q || !sess) return { matches: [] };
+      const secondPage = sess.pageCount >= 20 ? 15 : Math.min(1, sess.pageCount - 1);
       return {
         matches: [
           {
             pageIndex: 0,
             snippet: `...${q} unified Capacitor 8 architecture...`,
-            rects: [{ x: 72, y: 120, w: 168, h: 18 }],
+            rects: [{ x: 72, y: 120, w: 306, h: 18 }],
           },
-          {
-            pageIndex: 1,
-            snippet: `...matched "${q}" on page 2...`,
-            rects: [{ x: 72, y: 260, w: 140, h: 18 }],
-          },
+          ...(secondPage > 0
+            ? [
+                {
+                  pageIndex: secondPage,
+                  snippet: `...matched "${q}" on page ${secondPage + 1}...`,
+                  rects: [{ x: 72, y: 260, w: 140, h: 18 }],
+                },
+              ]
+            : []),
         ],
       };
     },
@@ -1844,7 +1866,16 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
     async getICloudSignInState() {
       return { state: icloudSignInState };
     },
-    async icloudStartSignIn({ appleId, displayName, region, existingId }) {
+    async icloudStartSignIn({ appleId, password, displayName, region, existingId }) {
+      if (password === 'wrong-password') {
+        icloudSignInState = {
+          phase: 'ERROR',
+          code: 'AUTH_REQUIRED',
+          message: 'Invalid Apple ID or password.',
+        };
+        vfsBus.emit('icloudSignInState', { state: icloudSignInState });
+        return { state: icloudSignInState };
+      }
       pendingICloudDraft = {
         appleId,
         displayName,
@@ -1913,13 +1944,21 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       vfsBus.emit('icloudSignInState', { state: icloudSignInState });
       return { state: icloudSignInState };
     },
-    async icloudApprovePcs({ serverId, service }) {
-      icloudSignInState = {
-        phase: 'NEED_PCS_APPROVAL',
-        serverId,
-        service,
-        message: 'Approve web access on a trusted Apple device.',
-      };
+    async icloudApprovePcs({ serverId }) {
+      const server = servers.find((s) => s.id === serverId);
+      if (server) {
+        icloudSignInState = {
+          phase: 'SUCCESS',
+          server,
+          isReauth: true,
+        };
+      } else {
+        icloudSignInState = {
+          phase: 'ERROR',
+          code: 'NOT_FOUND',
+          message: `iCloud account ${serverId} not found.`,
+        };
+      }
       vfsBus.emit('icloudSignInState', { state: icloudSignInState });
       return { state: icloudSignInState };
     },
@@ -2082,6 +2121,13 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
           if (!item.bucketDir) return true;
           return includeSub ? isSameOrDescendantPath(dir, item.bucketDir) : item.bucketDir === dir;
         });
+      } else if (scopeOpts.scope.kind === 'ALBUM') {
+        const aid = scopeOpts.scope.albumId;
+        if (aid === 'album-favorites') {
+          filtered = filtered.filter((item) => item.flags.favorite);
+        } else if (aid === 'album-japan') {
+          filtered = filtered.filter((item) => item.geo && item.geo.lon > 130);
+        }
       } else if (scopeOpts.scope.kind === 'PLACE') {
         const cid = scopeOpts.scope.clusterId;
         filtered = filtered.filter((item) => {
@@ -2192,6 +2238,7 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       const name = displayNameOfVfsPath(path);
       const isHeic = name.toLowerCase().endsWith('.heic');
       const item = galleryItemsStore.find((g) => g.path === path);
+      const existingRecipe = savedImageRecipes.get(path);
       return {
         width: item?.width ?? 4032,
         height: item?.height ?? 3024,
@@ -2199,10 +2246,14 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
         isHeic,
         isLivePhoto: Boolean(item?.flags.livePhoto),
         canReplaceOriginal: !isHeic,
+        ...(existingRecipe ? { existingRecipe } : {}),
         previewUrl: buildMockMediaSvgDataUri(path, name, 'IMAGE'),
       };
     },
-    async saveImageEdit({ path, replaceOriginal }) {
+    async saveImageEdit({ path, recipe, replaceOriginal }) {
+      if (replaceOriginal) {
+        savedImageRecipes.set(path, recipe);
+      }
       const base = displayNameOfVfsPath(path);
       const fileName = replaceOriginal ? base : `edited_${base.replace(/\.heic$/i, '.jpg')}`;
       return {
@@ -2244,8 +2295,28 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
         message: replaceOriginal ? `Replaced ${fileName}` : `Saved copy ${fileName}`,
       };
     },
-    async prepareMediaForExport({ paths }) {
-      return { preparedPaths: [...paths] };
+    async prepareMediaForExport({ paths, format, removeLocation }) {
+      const scratchBase = joinVfsChild(primaryRoot, '.export_scratch');
+      if (!entries.has(scratchBase)) {
+        registerNode(scratchBase, { isDirectory: true });
+      }
+      const preparedPaths = paths.map((p) => {
+        if (p.startsWith('ph:') || removeLocation || format === 'MOST_COMPATIBLE') {
+          const item = galleryItemsStore.find((g) => g.path === p);
+          const rawName = item?.name ?? displayNameOfVfsPath(p);
+          const outName =
+            format === 'MOST_COMPATIBLE' ? rawName.replace(/\.heic$/i, '.jpg') : rawName;
+          const staged = joinVfsChild(scratchBase, outName);
+          registerNode(staged, {
+            isDirectory: false,
+            size: item?.sizeBytes ?? entries.get(p)?.node.size ?? 1024,
+            lastModifiedMs: Date.now(),
+          });
+          return staged;
+        }
+        return p;
+      });
+      return { preparedPaths, scratchDir: scratchBase };
     },
     async saveToPhotosLibrary({ paths }) {
       return { savedCount: paths.length };

@@ -29,6 +29,7 @@ export function FavoritePickerSheet({
     refreshFavorites,
     clearClipboard,
     showSnackbar,
+    handleBridgeError,
     t,
   } = useApp();
 
@@ -72,13 +73,17 @@ export function FavoritePickerSheet({
     if (favId) {
       void platform.vfs.touchFavorite({ id: favId }).catch(() => {});
     }
-    await platform.vfs.transfer({
-      items: [...request.items],
-      destDir,
-      mode,
-    });
-    clearClipboard();
-    onClose();
+    try {
+      await platform.vfs.transfer({
+        items: [...request.items],
+        destDir,
+        mode,
+      });
+      clearClipboard();
+      onClose();
+    } catch (err) {
+      handleBridgeError(err, { pathHint: destDir });
+    }
   };
 
   return (
@@ -195,13 +200,17 @@ export function FavoritePickerSheet({
               type="button"
               className="mf-row"
               onClick={async () => {
-                await platform.vfs.addFavorite({
-                  name: displayNameOfVfsPath(request.sourceDir!),
-                  path: request.sourceDir!,
-                  isDirectory: true,
-                });
-                await refreshFavorites();
-                showSnackbar(t('add_to_favorites'));
+                try {
+                  await platform.vfs.addFavorite({
+                    name: displayNameOfVfsPath(request.sourceDir!),
+                    path: request.sourceDir!,
+                    isDirectory: true,
+                  });
+                  await refreshFavorites();
+                  showSnackbar(t('add_to_favorites'));
+                } catch (err) {
+                  handleBridgeError(err, { pathHint: request.sourceDir ?? null });
+                }
               }}
             >
               <span className="mf-row-leading">
@@ -216,12 +225,16 @@ export function FavoritePickerSheet({
               type="button"
               className="mf-row"
               onClick={async () => {
-                const res = await platform.gallery.saveToPhotosLibrary({
-                  requestId: `photos-${Date.now()}`,
-                  paths: [...request.items],
-                });
-                showSnackbar(`${t('save_to_photos')}: ${res.savedCount}`);
-                onClose();
+                try {
+                  const res = await platform.gallery.saveToPhotosLibrary({
+                    requestId: `photos-${Date.now()}`,
+                    paths: [...request.items],
+                  });
+                  showSnackbar(`${t('save_to_photos')}: ${res.savedCount}`);
+                  onClose();
+                } catch (err) {
+                  handleBridgeError(err);
+                }
               }}
             >
               <span className="mf-row-leading">

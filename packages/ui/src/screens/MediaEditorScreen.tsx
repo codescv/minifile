@@ -1,8 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  FULL_CROP_RECT,
+  aspectRatioForPreset,
+  centeredCropForAspectRatio,
+  clampCropRect,
+  cropRectsEqual,
+  displayAspectRatioForImage,
   displayNameOfVfsPath,
+  dragCropHandle,
   formatDuration,
   guessMimeType,
+  isFullCropRect,
+  type CropAspectPreset,
+  type CropHandle,
+  type ImageCropRectDto,
   type ImageEditProbeDto,
   type VideoEditProbeDto,
   type VideoRemuxPlanDto,
@@ -19,7 +30,26 @@ import {
 } from '../components/Icons.js';
 import { ModalDialog } from '../components/Primitives.js';
 
-type AspectPreset = 'FREE' | 'ORIGINAL' | '1:1' | '4:3' | '16:9';
+const ASPECT_PRESETS: readonly CropAspectPreset[] = [
+  'FREE',
+  'ORIGINAL',
+  '1:1',
+  '4:3',
+  '3:4',
+  '16:9',
+  '9:16',
+];
+
+const CROP_HANDLES: ReadonlyArray<{ id: Exclude<CropHandle, 'MOVE'>; cls: string; label: string }> = [
+  { id: 'TL', cls: 'mf-crop-handle-tl', label: 'Crop top-left' },
+  { id: 'TR', cls: 'mf-crop-handle-tr', label: 'Crop top-right' },
+  { id: 'BL', cls: 'mf-crop-handle-bl', label: 'Crop bottom-left' },
+  { id: 'BR', cls: 'mf-crop-handle-br', label: 'Crop bottom-right' },
+  { id: 'T', cls: 'mf-crop-handle-t', label: 'Crop top edge' },
+  { id: 'B', cls: 'mf-crop-handle-b', label: 'Crop bottom edge' },
+  { id: 'L', cls: 'mf-crop-handle-l', label: 'Crop left edge' },
+  { id: 'R', cls: 'mf-crop-handle-r', label: 'Crop right edge' },
+];
 
 export function MediaEditorScreen({
   path,
@@ -28,7 +58,7 @@ export function MediaEditorScreen({
   path: VfsPathString;
   onClose: () => void;
 }) {
-  const { platform, registerBackInterceptor, showSnackbar, t } = useApp();
+  const { platform, registerBackInterceptor, showSnackbar, handleBridgeError, t } = useApp();
   const isVideo = guessMimeType(displayNameOfVfsPath(path)).startsWith('video/');
 
   const [imgProbe, setImgProbe] = useState<ImageEditProbeDto | null>(null);
@@ -36,13 +66,34 @@ export function MediaEditorScreen({
   const [saving, setSaving] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
 
-  // Image edit controls
+  // Image edit controls (hydrated from existingRecipe so Replace preserves prior crop/transforms)
   const [rotateDeg, setRotateDeg] = useState(0);
   const [flipH, setFlipH] = useState(false);
-  const [aspect, setAspect] = useState<AspectPreset>('FREE');
-  const [cropInset, setCropInset] = useState(0); // 0..0.35 normalized inset
+  const [aspect, setAspect] = useState<CropAspectPreset>('FREE');
+  const [crop, setCrop] = useState<ImageCropRectDto>({ ...FULL_CROP_RECT });
+  const initialRecipeRef = useRef<{
+    rotateDegrees: number;
+    flipHorizontal: boolean;
+    crop: ImageCropRectDto;
+  }>({
+    rotateDegrees: 0,
+    flipHorizontal: false,
+    crop: { ...FULL_CROP_RECT },
+  });
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cropDragRef = useRef<{
+    pointerId: number;
+    handle: CropHandle;
+    startX: number;
+    startY: number;
+    startRect: ImageCropRectDto;
+    stageWidth: number;
+    stageHeight: number;
+  } | null>(null);
 
   // Video lossless edit controls
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [trimStartMs, setTrimStartMs] = useState(0);
   const [trimEndMs, setTrimEndMs] = useState(60_000);
   const [cutMiddle, setCutMiddle] = useState(false);
@@ -54,26 +105,48 @@ export function MediaEditorScreen({
   useEffect(() => {
     let active = true;
     if (isVideo) {
-      void platform.gallery.probeVideoEdit({ path }).then((p) => {
-        if (!active) return;
-        setVidProbe(p);
-        setTrimStartMs(0);
-        setTrimEndMs(p.durationMs);
-        setCutStartMs(Math.round(p.durationMs * 0.3));
-        setCutEndMs(Math.round(p.durationMs * 0.6));
-      });
+      void platform.gallery
+        .probeVideoEdit({ path })
+        .then((p) => {
+          if (!active) return;
+          setVidProbe(p);
+          setTrimStartMs(0);
+          setTrimEndMs(p.durationMs);
+          setCutStartMs(Math.round(p.durationMs * 0.3));
+          setCutEndMs(Math.round(p.durationMs * 0.6));
+        })
+        .catch((err) => {
+          if (active) handleBridgeError(err, { pathHint: path });
+        });
     } else {
-      void platform.gallery.probeImageEdit({ path }).then((p) => {
-        if (!active) return;
-        setImgProbe(p);
-        setRotateDeg(p.existingRecipe?.rotateDegrees ?? 0);
-        setFlipH(p.existingRecipe?.flipHorizontal ?? false);
-      });
+      void platform.gallery
+        .probeImageEdit({ path })
+        .then((p) => {
+          if (!active) return;
+          setImgProbe(p);
+          const initRot = p.existingRecipe?.rotateDegrees ?? 0;
+          const initFlip = p.existingRecipe?.flipHorizontal ?? false;
+          const initCrop = p.existingRecipe?.crop
+            ? clampCropRect(p.existingRecipe.crop)
+            : { ...FULL_CROP_RECT };
+          initialRecipeRef.current = {
+            rotateDegrees: initRot,
+            flipHorizontal: initFlip,
+            crop: initCrop,
+          };
+          setRotateDeg(initRot);
+          setFlipH(initFlip);
+          setCrop(initCrop);
+          setAspect('FREE');
+        })
+        .catch((err) => {
+          if (active) handleBridgeError(err, { pathHint: path });
+        });
     }
     return () => {
       active = false;
     };
-  }, [path, isVideo, platform]);
+  }, [path, isVideo, platform, handleBridgeError]);
 
   useEffect(() => {
     if (!isVideo || !vidProbe) return;
@@ -94,11 +167,34 @@ export function MediaEditorScreen({
     return () => {
       active = false;
     };
-  }, [isVideo, vidProbe, path, trimStartMs, trimEndMs, cutMiddle, cutStartMs, cutEndMs, mute, rotateDeg, platform]);
+  }, [
+    isVideo,
+    vidProbe,
+    path,
+    trimStartMs,
+    trimEndMs,
+    cutMiddle,
+    cutStartMs,
+    cutEndMs,
+    mute,
+    rotateDeg,
+    platform,
+  ]);
+
+  const displayAspect = imgProbe
+    ? displayAspectRatioForImage(imgProbe.width, imgProbe.height, rotateDeg)
+    : 4 / 3;
+  const targetRatio = aspectRatioForPreset(aspect, displayAspect);
 
   const hasChanges = isVideo
-    ? Boolean(vidProbe && (trimStartMs > 0 || trimEndMs < vidProbe.durationMs || cutMiddle || mute || rotateDeg !== 0))
-    : rotateDeg !== 0 || flipH || cropInset > 0 || aspect !== 'FREE';
+    ? Boolean(
+        vidProbe &&
+          (trimStartMs > 0 || trimEndMs < vidProbe.durationMs || cutMiddle || mute || rotateDeg !== 0),
+      )
+    : rotateDeg !== initialRecipeRef.current.rotateDegrees ||
+      flipH !== initialRecipeRef.current.flipHorizontal ||
+      !cropRectsEqual(crop, initialRecipeRef.current.crop) ||
+      aspect !== 'FREE';
 
   const requestClose = () => {
     if (hasChanges) setDiscardOpen(true);
@@ -116,6 +212,93 @@ export function MediaEditorScreen({
     return () => registerBackInterceptor(null);
   }, [hasChanges, registerBackInterceptor]);
 
+  const seekVideoPreview = (ms: number) => {
+    const vid = videoRef.current;
+    if (vid && vid.src && Number.isFinite(ms)) {
+      try {
+        vid.currentTime = Math.max(0, ms / 1000);
+      } catch {
+        // Ignore seek error before metadata loads
+      }
+    }
+  };
+
+  const handleTrimStartChange = (nextStart: number) => {
+    const clampedStart = Math.max(0, Math.min(nextStart, trimEndMs - 1000));
+    setTrimStartMs(clampedStart);
+    if (cutMiddle) {
+      const nextCutStart = Math.max(clampedStart + 500, cutStartMs);
+      const nextCutEnd = Math.max(nextCutStart + 500, Math.min(trimEndMs - 500, cutEndMs));
+      setCutStartMs(Math.min(nextCutStart, Math.max(clampedStart, nextCutEnd - 500)));
+      setCutEndMs(nextCutEnd);
+    }
+    seekVideoPreview(clampedStart);
+  };
+
+  const handleTrimEndChange = (nextEnd: number) => {
+    const maxDur = vidProbe?.durationMs ?? 60_000;
+    const clampedEnd = Math.min(maxDur, Math.max(trimStartMs + 1000, nextEnd));
+    setTrimEndMs(clampedEnd);
+    if (cutMiddle) {
+      const nextCutEnd = Math.min(clampedEnd - 500, cutEndMs);
+      const nextCutStart = Math.min(nextCutEnd - 500, Math.max(trimStartMs + 500, cutStartMs));
+      setCutStartMs(Math.max(trimStartMs, nextCutStart));
+      setCutEndMs(Math.max(nextCutStart + 500, nextCutEnd));
+    }
+    seekVideoPreview(clampedEnd);
+  };
+
+  const startCropDrag = (handle: CropHandle, e: React.PointerEvent<HTMLElement>) => {
+    e.stopPropagation();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const bounds = stageEl.getBoundingClientRect();
+    const stageWidth = Math.max(1, bounds.width);
+    const stageHeight = Math.max(1, bounds.height);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    cropDragRef.current = {
+      pointerId: e.pointerId,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { ...crop },
+      stageWidth,
+      stageHeight,
+    };
+  };
+
+  const moveCropDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startX) / drag.stageWidth;
+    const dy = (e.clientY - drag.startY) / drag.stageHeight;
+    setCrop(dragCropHandle(drag.startRect, drag.handle, dx, dy, targetRatio, displayAspect));
+  };
+
+  const endCropDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    cropDragRef.current = null;
+  };
+
+  const handleSelectAspect = (preset: CropAspectPreset) => {
+    setAspect(preset);
+    if (preset === 'FREE') return;
+    const ratio = aspectRatioForPreset(preset, displayAspect);
+    setCrop(centeredCropForAspectRatio(ratio, displayAspect));
+  };
+
+  const handleRotate = () => {
+    const nextRot = (rotateDeg + 90) % 360;
+    setRotateDeg(nextRot);
+    if (!isVideo && imgProbe && aspect !== 'FREE') {
+      const nextDisplayAspect = displayAspectRatioForImage(imgProbe.width, imgProbe.height, nextRot);
+      const ratio = aspectRatioForPreset(aspect, nextDisplayAspect);
+      setCrop(centeredCropForAspectRatio(ratio, nextDisplayAspect));
+    }
+  };
+
   const handleSave = async (replaceOriginal: boolean) => {
     setSaving(true);
     try {
@@ -131,24 +314,28 @@ export function MediaEditorScreen({
         });
         showSnackbar(res.message);
       } else {
+        const clamped = clampCropRect(crop, 0.0001);
         const res = await platform.gallery.saveImageEdit({
           path,
           recipe: {
             rotateDegrees: rotateDeg,
             flipHorizontal: flipH,
-            ...(cropInset > 0
-              ? { crop: { x: cropInset, y: cropInset, w: 1 - cropInset * 2, h: 1 - cropInset * 2 } }
-              : {}),
+            ...(!isFullCropRect(clamped) ? { crop: clamped } : {}),
           },
           replaceOriginal,
         });
         showSnackbar(res.message);
       }
       onClose();
+    } catch (err) {
+      handleBridgeError(err, { pathHint: path });
     } finally {
       setSaving(false);
     }
   };
+
+  const videoIsMockSvg = Boolean(vidProbe?.mediaUrl.startsWith('data:image/'));
+  const saveBlockedByPlan = Boolean(isVideo && remuxPlan && !remuxPlan.valid);
 
   return (
     <div className="mf-overlay-screen mf-immersive" data-testid="media-editor-screen">
@@ -161,7 +348,7 @@ export function MediaEditorScreen({
           <button
             type="button"
             className="mf-btn mf-btn-tonal mf-btn-sm"
-            disabled={!hasChanges || saving}
+            disabled={!hasChanges || saving || saveBlockedByPlan}
             onClick={() => void handleSave(false)}
           >
             {t('editor_save_copy')}
@@ -170,7 +357,7 @@ export function MediaEditorScreen({
             <button
               type="button"
               className="mf-btn mf-btn-primary mf-btn-sm"
-              disabled={!hasChanges || saving}
+              disabled={!hasChanges || saving || saveBlockedByPlan}
               onClick={() => void handleSave(true)}
             >
               {t('editor_replace_original')}
@@ -191,49 +378,97 @@ export function MediaEditorScreen({
         </div>
       )}
 
-      {/* Preview Canvas with Rule-of-Thirds Overlay */}
+      {/* Preview Canvas */}
       <div
         className="mf-flex-1"
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, position: 'relative' }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 20,
+          position: 'relative',
+          overflow: 'hidden',
+        }}
       >
-        <div style={{ position: 'relative', maxWidth: '100%', maxHeight: '55vh' }}>
-          {(imgProbe?.previewUrl || vidProbe?.mediaUrl) && (
-            <img
-              src={isVideo ? vidProbe?.mediaUrl : imgProbe?.previewUrl}
-              alt={displayNameOfVfsPath(path)}
+        {isVideo ? (
+          vidProbe && (
+            <video
+              ref={videoRef}
+              data-testid="video-editor-preview"
+              src={videoIsMockSvg ? undefined : vidProbe.mediaUrl}
+              poster={videoIsMockSvg ? vidProbe.mediaUrl : undefined}
+              controls
+              playsInline
+              muted={mute}
               style={{
                 maxWidth: '100%',
-                maxHeight: '52vh',
+                maxHeight: '50vh',
                 borderRadius: 8,
-                transform: `rotate(${rotateDeg}deg) scaleX(${flipH ? -1 : 1})`,
+                transform: `rotate(${rotateDeg}deg)`,
                 transition: 'transform 160ms ease',
               }}
             />
-          )}
-          {/* Rule-of-thirds grid overlay for Photo crop */}
-          {!isVideo && (
-            <div
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                inset: `${Math.round(cropInset * 100)}%`,
-                border: '2px solid rgba(255,255,255,0.88)',
-                pointerEvents: 'none',
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
-                gridTemplateRows: 'repeat(3, 1fr)',
-              }}
-            >
-              {Array.from({ length: 9 }, (_, i) => (
-                <div key={i} style={{ border: '1px solid rgba(255,255,255,0.28)' }} />
-              ))}
+          )
+        ) : (
+          imgProbe && (
+            <div ref={stageRef} className="mf-crop-stage" data-testid="photo-crop-stage">
+              <img
+                src={imgProbe.previewUrl}
+                alt={displayNameOfVfsPath(path)}
+                draggable={false}
+                style={{
+                  display: 'block',
+                  maxWidth: '100%',
+                  maxHeight: '50vh',
+                  borderRadius: 6,
+                  transform: `rotate(${rotateDeg}deg) scaleX(${flipH ? -1 : 1})`,
+                  transition: 'transform 160ms ease',
+                }}
+              />
+              <div
+                className="mf-crop-box"
+                data-testid="crop-box"
+                data-crop-rect={`${crop.x.toFixed(4)},${crop.y.toFixed(4)},${crop.w.toFixed(4)},${crop.h.toFixed(4)}`}
+                style={{
+                  left: `${crop.x * 100}%`,
+                  top: `${crop.y * 100}%`,
+                  width: `${crop.w * 100}%`,
+                  height: `${crop.h * 100}%`,
+                }}
+                onPointerDown={(e) => startCropDrag('MOVE', e)}
+                onPointerMove={moveCropDrag}
+                onPointerUp={endCropDrag}
+                onPointerCancel={endCropDrag}
+              >
+                <div className="mf-crop-grid" aria-hidden="true">
+                  {Array.from({ length: 9 }, (_, i) => (
+                    <div key={i} className="mf-crop-grid-cell" />
+                  ))}
+                </div>
+                {CROP_HANDLES.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    aria-label={h.label}
+                    data-testid={`crop-handle-${h.id.toLowerCase()}`}
+                    className={`mf-crop-handle ${h.cls}`}
+                    onPointerDown={(e) => startCropDrag(h.id, e)}
+                    onPointerMove={moveCropDrag}
+                    onPointerUp={endCropDrag}
+                    onPointerCancel={endCropDrag}
+                  />
+                ))}
+              </div>
             </div>
-          )}
-        </div>
+          )
+        )}
       </div>
 
       {/* Controls */}
-      <div className="mf-card-padded mf-flex-col" style={{ background: '#16181d', paddingBottom: 'calc(16px + var(--safe-area-inset-bottom))' }}>
+      <div
+        className="mf-card-padded mf-flex-col"
+        style={{ background: '#16181d', paddingBottom: 'calc(16px + var(--safe-area-inset-bottom))' }}
+      >
         {isVideo && vidProbe ? (
           <>
             <div className="mf-flex-between">
@@ -241,36 +476,101 @@ export function MediaEditorScreen({
                 {t('editor_trim')}: {formatDuration(trimStartMs)} – {formatDuration(trimEndMs)}
               </span>
               {remuxPlan?.keyframesAligned && (
-                <span className="mf-badge mf-badge-live">{t('editor_keyframes_aligned')}</span>
+                <span className="mf-badge mf-badge-live">
+                  {t('editor_keyframes_aligned')} ({formatDuration(remuxPlan.actualStartMs)}–
+                  {formatDuration(remuxPlan.actualEndMs)})
+                </span>
               )}
             </div>
+            {remuxPlan && !remuxPlan.valid && remuxPlan.error && (
+              <div className="mf-text-error">{remuxPlan.error}</div>
+            )}
             <div className="mf-flex-row">
               <input
                 type="range"
                 aria-label="Trim start"
+                data-testid="trim-start-slider"
                 className="mf-flex-1"
                 min={0}
                 max={Math.max(1000, trimEndMs - 1000)}
                 step={500}
                 value={trimStartMs}
-                onChange={(e) => setTrimStartMs(Number(e.target.value))}
+                onChange={(e) => handleTrimStartChange(Number(e.target.value))}
               />
               <input
                 type="range"
                 aria-label="Trim end"
+                data-testid="trim-end-slider"
                 className="mf-flex-1"
                 min={trimStartMs + 1000}
                 max={vidProbe.durationMs}
                 step={500}
                 value={trimEndMs}
-                onChange={(e) => setTrimEndMs(Number(e.target.value))}
+                onChange={(e) => handleTrimEndChange(Number(e.target.value))}
               />
             </div>
+
+            {cutMiddle && (
+              <div className="mf-flex-col" data-testid="cut-middle-controls">
+                <div className="mf-flex-between">
+                  <span className="mf-text-muted">
+                    {t('cut_start')}: {formatDuration(cutStartMs)}
+                  </span>
+                  <span className="mf-text-muted">
+                    {t('cut_end')}: {formatDuration(cutEndMs)}
+                  </span>
+                </div>
+                <div className="mf-flex-row">
+                  <input
+                    type="range"
+                    aria-label={t('cut_start')}
+                    data-testid="cut-start-slider"
+                    className="mf-flex-1"
+                    min={trimStartMs}
+                    max={Math.max(trimStartMs + 500, cutEndMs - 500)}
+                    step={500}
+                    value={cutStartMs}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setCutStartMs(next);
+                      seekVideoPreview(next);
+                    }}
+                  />
+                  <input
+                    type="range"
+                    aria-label={t('cut_end')}
+                    data-testid="cut-end-slider"
+                    className="mf-flex-1"
+                    min={Math.min(trimEndMs, cutStartMs + 500)}
+                    max={trimEndMs}
+                    step={500}
+                    value={cutEndMs}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setCutEndMs(next);
+                      seekVideoPreview(next);
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="mf-chip-row">
               <button
                 type="button"
+                data-testid="cut-middle-toggle-btn"
                 className={`mf-chip${cutMiddle ? ' mf-active' : ''}`}
-                onClick={() => setCutMiddle((v) => !v)}
+                onClick={() => {
+                  setCutMiddle((v) => {
+                    const next = !v;
+                    if (next) {
+                      const span = Math.max(2000, trimEndMs - trimStartMs);
+                      setCutStartMs(Math.round(trimStartMs + span * 0.3));
+                      setCutEndMs(Math.round(trimStartMs + span * 0.6));
+                    }
+                    return next;
+                  });
+                }}
               >
                 {cutMiddle ? t('editor_clear_cut') : t('editor_cut_middle')}
               </button>
@@ -282,11 +582,7 @@ export function MediaEditorScreen({
                 {mute ? <VolumeOffIcon size={15} /> : <VolumeOnIcon size={15} />}
                 <span>{mute ? t('editor_unmute') : t('editor_mute')}</span>
               </button>
-              <button
-                type="button"
-                className="mf-chip"
-                onClick={() => setRotateDeg((d) => (d + 90) % 360)}
-              >
+              <button type="button" className="mf-chip" onClick={handleRotate}>
                 <RotateIcon size={15} />
                 <span>{t('editor_rotate')}</span>
               </button>
@@ -295,15 +591,13 @@ export function MediaEditorScreen({
         ) : (
           <>
             <div className="mf-chip-row">
-              {(['FREE', 'ORIGINAL', '1:1', '4:3', '16:9'] as const).map((preset) => (
+              {ASPECT_PRESETS.map((preset) => (
                 <button
                   key={preset}
                   type="button"
+                  data-testid={`aspect-preset-${preset}`}
                   className={`mf-chip${aspect === preset ? ' mf-active' : ''}`}
-                  onClick={() => {
-                    setAspect(preset);
-                    setCropInset(preset === 'FREE' ? 0 : 0.1);
-                  }}
+                  onClick={() => handleSelectAspect(preset)}
                 >
                   {preset === 'FREE'
                     ? t('editor_crop_free')
@@ -314,11 +608,7 @@ export function MediaEditorScreen({
               ))}
             </div>
             <div className="mf-flex-row">
-              <button
-                type="button"
-                className="mf-btn mf-btn-tonal mf-btn-sm"
-                onClick={() => setRotateDeg((d) => (d + 90) % 360)}
-              >
+              <button type="button" className="mf-btn mf-btn-tonal mf-btn-sm" onClick={handleRotate}>
                 <RotateIcon size={16} />
                 <span>{t('editor_rotate')}</span>
               </button>
@@ -337,7 +627,7 @@ export function MediaEditorScreen({
                   setRotateDeg(0);
                   setFlipH(false);
                   setAspect('FREE');
-                  setCropInset(0);
+                  setCrop({ ...FULL_CROP_RECT });
                 }}
               >
                 <RefreshIcon size={16} />
