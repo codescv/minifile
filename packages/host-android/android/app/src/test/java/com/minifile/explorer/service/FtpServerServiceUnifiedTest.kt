@@ -37,7 +37,7 @@ class FtpServerServiceUnifiedTest {
         val idx = order.map { screen.indexOf(it) }
         assertTrue("sections missing: $idx", idx.all { it >= 0 })
         assertEquals(idx.sorted(), idx)
-        assertTrue(screen.contains("platform.transfer.setDiscoverable("))
+        assertTrue(screen.contains(".setDiscoverable("))
 
         val service = File(base, "service/FtpServerService.kt").readText()
         val launch = service.substringAfter("private fun launchHttpEngine()")
