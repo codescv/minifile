@@ -1,6 +1,6 @@
 {
   "name": "@minifile/ui",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "MiniFile (Files) React 19 UI shell (Android Material Charcoal baseline).",
   "license": "MIT",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@minifile/host-android",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "MiniFile (Files) Android Capacitor 8 host shell.",
   "license": "MIT",
   "type": "module",

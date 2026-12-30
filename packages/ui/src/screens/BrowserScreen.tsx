@@ -82,7 +82,6 @@ export function BrowserScreen() {
   const [searching, setSearching] = useState(false);
 
   // Local dialogs
-  const [fabOpen, setFabOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [sortSheetOpen, setSortSheetOpen] = useState(false);
@@ -785,57 +784,41 @@ export function BrowserScreen() {
       </div>
 
       {!selectionMode && !isReadOnly && !loadError && (
-        <div className="mf-fab-wrap">
-          {fabOpen && (
-            <div className="mf-fab-menu">
-              <button
-                type="button"
-                className="mf-menu-item"
-                onClick={() => {
-                  setFabOpen(false);
-                  setNewFolderOpen(true);
-                }}
-              >
-                {t('new_folder')}
-              </button>
-              <button
-                type="button"
-                className="mf-menu-item"
-                onClick={() => {
-                  setFabOpen(false);
-                  setNewFileOpen(true);
-                }}
-              >
-                {t('new_file')}
-              </button>
-              {capabilities.platform === 'ios' && (
-                <button
-                  type="button"
-                  className="mf-menu-item"
-                  onClick={async () => {
-                    setFabOpen(false);
-                    try {
-                      const res = await platform.vfs.importFilesToDir({ destDir: currentDir });
-                      showSnackbar(`${t('import_files')}: ${res.importedCount}`);
-                    } catch (err) {
-                      handleBridgeError(err, { pathHint: currentDir });
-                    }
-                  }}
-                >
-                  {t('import_files')}
-                </button>
-              )}
-            </div>
-          )}
-          <button
-            type="button"
-            className="mf-fab"
-            aria-label={t('add')}
-            data-testid="browser-fab"
-            onClick={() => setFabOpen((v) => !v)}
-          >
-            <PlusIcon size={24} />
-          </button>
+        <div className={`mf-fab-wrap${nav.clipboard ? ' mf-fab-above-bar' : ''}`}>
+          <OverflowMenu
+            label={t('add')}
+            trigger={<PlusIcon size={24} />}
+            triggerClassName="mf-fab"
+            triggerTestId="browser-fab"
+            menuRole="group"
+            itemRole="button"
+            items={[
+              {
+                id: 'new-folder',
+                label: t('new_folder'),
+                onClick: () => setNewFolderOpen(true),
+              },
+              {
+                id: 'new-file',
+                label: t('new_file'),
+                onClick: () => setNewFileOpen(true),
+              },
+              ...(capabilities.platform === 'ios'
+                ? [
+                    {
+                      id: 'import-files',
+                      label: t('import_files'),
+                      onClick: () => {
+                        void platform.vfs
+                          .importFilesToDir({ destDir: currentDir })
+                          .then((res) => showSnackbar(`${t('import_files')}: ${res.importedCount}`))
+                          .catch((err) => handleBridgeError(err, { pathHint: currentDir }));
+                      },
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </div>
       )}
 

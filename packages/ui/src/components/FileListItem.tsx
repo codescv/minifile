@@ -60,7 +60,7 @@ export function FileListItem({
   const longPressHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      if ((e.target as HTMLElement | null)?.closest('button.mf-row-leading, .mf-menu-anchor')) return;
+      if ((e.target as HTMLElement | null)?.closest('button.mf-row-leading, .mf-menu-anchor, .mf-menu-layer')) return;
       clearLongPress();
       suppressNextClickRef.current = false;
       lpOriginRef.current = { x: e.clientX, y: e.clientY };
