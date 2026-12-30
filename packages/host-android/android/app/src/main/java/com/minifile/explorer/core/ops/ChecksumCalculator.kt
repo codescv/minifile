@@ -4,8 +4,10 @@ import com.minifile.explorer.core.model.OperationKind
 import com.minifile.explorer.core.model.OperationProgress
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.VfsPath
+import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 
 class ChecksumCalculator(
     private val fs: FileSystem,
@@ -25,6 +27,7 @@ class ChecksumCalculator(
         fs.openInput(path).use { input ->
             val buf = ByteArray(bufferSize)
             while (true) {
+                coroutineContext.ensureActive()
                 if (sink.isCancelled()) {
                     throw IOException("Checksum cancelled")
                 }

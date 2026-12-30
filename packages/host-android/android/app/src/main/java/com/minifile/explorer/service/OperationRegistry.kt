@@ -65,10 +65,21 @@ class OperationRegistry {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = ConcurrentHashMap<String, RunningEntry>()
-    private val retryHandlers = ConcurrentHashMap<String, () -> Unit>()
+    private val retryLock = Any()
+    private val retryHandlers = object : LinkedHashMap<String, () -> Unit>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, () -> Unit>?): Boolean =
+            size > MAX_HISTORY
+    }
 
     private val _active = MutableStateFlow<List<OperationProgress>>(emptyList())
     val active: StateFlow<List<OperationProgress>> = _active.asStateFlow()
+
+    /**
+     * Bounded LRU (<= [MAX_HISTORY]) of recent failed retryable operations so callers
+     * (`ActiveOperationsSheet`, `retryOperation`) can surface & retry them after completion (P1-20).
+     */
+    private val _recentFailedRetryable = MutableStateFlow<List<OperationProgress>>(emptyList())
+    val recentFailedRetryable: StateFlow<List<OperationProgress>> = _recentFailedRetryable.asStateFlow()
 
     private val _history = MutableStateFlow<List<OperationProgress>>(emptyList())
     val history: StateFlow<List<OperationProgress>> = _history.asStateFlow()
@@ -88,7 +99,9 @@ class OperationRegistry {
         val entry = RunningEntry(onCancel = onCancel)
         running[opId] = entry
         if (retryAction != null) {
-            retryHandlers[opId] = retryAction
+            synchronized(retryLock) {
+                retryHandlers[opId] = retryAction
+            }
         }
 
         val initial = OperationProgress(
@@ -200,6 +213,7 @@ class OperationRegistry {
                 runCatching { entry.onCancel?.invoke() }
             }
         }
+        dismissFailedRetryable(opId)
     }
 
     fun cancelAll() {
@@ -210,15 +224,34 @@ class OperationRegistry {
         }
     }
 
-    fun canRetry(opId: String): Boolean = retryHandlers.containsKey(opId)
+    fun canRetry(opId: String): Boolean = synchronized(retryLock) {
+        retryHandlers.containsKey(opId)
+    }
 
-    fun retry(opId: String) {
-        retryHandlers[opId]?.invoke()
+    fun retry(opId: String): Boolean {
+        val handler = synchronized(retryLock) { retryHandlers.remove(opId) } ?: return false
+        dismissFailedRetryable(opId)
+        handler.invoke()
+        return true
+    }
+
+    fun dismissFailedRetryable(opId: String) {
+        synchronized(this) {
+            val cur = _recentFailedRetryable.value
+            if (cur.any { it.id == opId }) {
+                _recentFailedRetryable.value = cur.filterNot { it.id == opId }
+            }
+        }
     }
 
     fun clearHistory() {
-        _history.value = emptyList()
-        retryHandlers.clear()
+        synchronized(this) {
+            _history.value = emptyList()
+            _recentFailedRetryable.value = emptyList()
+        }
+        synchronized(retryLock) {
+            retryHandlers.clear()
+        }
     }
 
     private fun upsertActive(p: OperationProgress) {
@@ -239,6 +272,16 @@ class OperationRegistry {
             _active.value = _active.value.filterNot { it.id == p.id }
             val nextHist = (listOf(p) + _history.value).take(MAX_HISTORY)
             _history.value = nextHist
+            if (!p.errorSummary.isNullOrBlank() && !p.cancelled && canRetry(p.id)) {
+                val nextFailed = (listOf(p) + _recentFailedRetryable.value.filterNot { it.id == p.id })
+                    .take(MAX_HISTORY)
+                _recentFailedRetryable.value = nextFailed
+            } else if (p.errorSummary.isNullOrBlank() || p.cancelled) {
+                // Successful or cancelled op does not need to remain in retryable failure list
+                synchronized(retryLock) {
+                    if (!p.cancelled) retryHandlers.remove(p.id)
+                }
+            }
         }
     }
 }

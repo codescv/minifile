@@ -1,10 +1,14 @@
 package com.minifile.explorer.bridge
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.result.ActivityResult
+import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -150,6 +154,16 @@ class MiniFileTransferPlugin : Plugin() {
                 notifyListeners("bleAvailabilityChanged", BridgeJson.toJSObject(payload))
             }
         }
+
+        pluginScope.launch {
+            c.deepLinkTransferEvents.collect { ev ->
+                val payload = JSONObject().apply {
+                    put("qrHandled", ev.qrHandled)
+                    if (!ev.message.isNullOrBlank()) put("message", ev.message)
+                }
+                notifyListeners("deepLinkTransferTab", BridgeJson.toJSObject(payload))
+            }
+        }
     }
 
     override fun handleOnDestroy() {
@@ -285,15 +299,34 @@ class MiniFileTransferPlugin : Plugin() {
     @PluginMethod
     fun setFileSharingEnabled(call: PluginCall) {
         val enabled = call.getBoolean("enabled") ?: false
-        pluginScope.launch {
-            if (enabled) {
+        if (!enabled) {
+            pluginScope.launch {
+                FtpServerService.stopBoth(context)
+                call.resolve()
+            }
+            return
+        }
+
+        fun startSharingNow() {
+            pluginScope.launch {
                 container.localOnlyHotspotManager.onUserStartedHttp()
                 container.blePeerCoordinator.onUserStartedHttp()
                 FtpServerService.startBoth(context)
-            } else {
-                FtpServerService.stopBoth(context)
+                call.resolve()
             }
-            call.resolve()
+        }
+
+        // P1-15: Request POST_NOTIFICATIONS on Android 13+ before starting the foreground server service
+        val needsNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+        val act = activity as? MainActivity
+        if (needsNotifPerm && act != null) {
+            act.requestRuntimePermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) {
+                startSharingNow()
+            }
+        } else {
+            startSharingNow()
         }
     }
 
@@ -309,7 +342,7 @@ class MiniFileTransferPlugin : Plugin() {
         val peerId = call.getString("peerId")?.trim().orEmpty()
         val rawPaths = call.getArray("paths")
         val applyExport = call.getBoolean("applyMediaExportOptions") ?: false
-        val scratchDirRaw = call.getString("scratchDir")
+        val scratchDirRaw = call.getString("scratchDir")?.trim()?.takeIf { it.isNotEmpty() }
         if (peerId.isEmpty() || rawPaths == null || rawPaths.length() == 0) {
             call.reject("Missing peerId or paths", "INVALID_ARGUMENT")
             return
@@ -321,9 +354,52 @@ class MiniFileTransferPlugin : Plugin() {
                         call.reject("Peer not found: $peerId", "NOT_FOUND")
                         return@launch
                     }
-                val parsedPaths = (0 until rawPaths.length()).mapNotNull { i ->
-                    runCatching { VfsPath.parse(rawPaths.getString(i)) }.getOrNull()
+                val parsedPaths = ArrayList<VfsPath>(rawPaths.length())
+                val appDataDir = runCatching { context.dataDir }.getOrNull()
+                val filesDir = runCatching { context.filesDir }.getOrNull()
+                val cacheDir = runCatching { context.cacheDir }.getOrNull()
+                for (i in 0 until rawPaths.length()) {
+                    val raw = rawPaths.optString(i).trim()
+                    if (raw.isEmpty()) continue
+                    val parsed = runCatching { VfsPath.parse(raw) }.getOrNull()
+                        ?: run {
+                            call.reject("Invalid path: $raw", "INVALID_ARGUMENT")
+                            return@launch
+                        }
+                    // P1-23: Enforce canonical private-directory & ancestor jail on every outbound path
+                    if (parsed is VfsPath.Local &&
+                        MiniFileFileAccessGuard.isBlockedPrivateLocalFile(
+                            target = File(parsed.normalized),
+                            appDataDir = appDataDir,
+                            filesDir = filesDir,
+                            cacheDir = cacheDir,
+                            allowExportScratch = true,
+                            blockPrivateAncestors = true,
+                        )
+                    ) {
+                        call.reject("Access denied", "PATH_TRAVERSAL")
+                        return@launch
+                    }
+                    parsedPaths.add(parsed)
                 }
+                if (parsedPaths.isEmpty()) {
+                    call.reject("No valid paths provided", "INVALID_ARGUMENT")
+                    return@launch
+                }
+
+                // P1-23: Strictly confine caller-supplied scratchDir cleanup to canonical <cacheDir>/export_scratch
+                val validatedScratchDir: File? = scratchDirRaw?.let { raw ->
+                    val candidate = runCatching {
+                        val parsed = VfsPath.parse(raw)
+                        if (parsed is VfsPath.Local) File(parsed.normalized) else null
+                    }.getOrNull() ?: File(raw)
+                    if (MiniFileFileAccessGuard.isAllowedScratchCleanupDir(candidate, cacheDir)) {
+                        candidate
+                    } else {
+                        null
+                    }
+                }
+
                 val finalPaths = if (applyExport) {
                     val s = container.settingsRepository.settings.value
                     container.imageEditorEngine.prepareForExport(
@@ -335,12 +411,22 @@ class MiniFileTransferPlugin : Plugin() {
                     parsedPaths
                 }
                 val opId = container.peerSendOrchestrator.sendToPeer(context, peer, finalPaths)
-                if (scratchDirRaw != null && opId == null) {
-                    runCatching { File(scratchDirRaw).deleteRecursively() }
+                if (validatedScratchDir != null && opId == null) {
+                    runCatching { validatedScratchDir.deleteRecursively() }
                 }
                 if (opId == null) {
                     call.reject("Transfer could not be started", "READ_ONLY")
                 } else {
+                    if (validatedScratchDir != null) {
+                        pluginScope.launch {
+                            container.operationRegistry.completions.collect { ev ->
+                                if (ev.id == opId) {
+                                    runCatching { validatedScratchDir.deleteRecursively() }
+                                    throw kotlinx.coroutines.CancellationException("scratch cleaned")
+                                }
+                            }
+                        }
+                    }
                     call.resolve(JSObject().apply { put("operationId", opId) })
                 }
             } catch (e: Exception) {
@@ -453,17 +539,34 @@ class MiniFileTransferPlugin : Plugin() {
     fun startHotspotDirect(call: PluginCall) {
         val filesOnlyQr = call.getBoolean("filesOnlyQr") ?: false
         hotspotFilesOnlyQr = filesOnlyQr
-        pluginScope.launch {
-            try {
-                val info = container.localOnlyHotspotManager.start(
-                    purpose = HotspotPurpose.DIRECT,
-                    token = if (filesOnlyQr) HotspotLinkCodec.generateToken() else null,
-                )
-                val hsJson = buildHotspotStateJson(HotspotState.Active(info), container.mergedPeers.value)
-                call.resolve(BridgeJson.toJSObject(JSONObject().apply { put("state", hsJson) }))
-            } catch (e: Exception) {
-                call.reject(e.message ?: "Could not start hotspot", "UNAVAILABLE", e)
+
+        fun startNow() {
+            pluginScope.launch {
+                try {
+                    val info = container.localOnlyHotspotManager.start(
+                        purpose = HotspotPurpose.DIRECT,
+                        token = if (filesOnlyQr) HotspotLinkCodec.generateToken() else null,
+                    )
+                    val hsJson = buildHotspotStateJson(HotspotState.Active(info), container.mergedPeers.value)
+                    call.resolve(BridgeJson.toJSObject(JSONObject().apply { put("state", hsJson) }))
+                } catch (e: Exception) {
+                    call.reject(e.message ?: "Could not start hotspot", "UNAVAILABLE", e)
+                }
             }
+        }
+
+        // P1-15: Request hotspot permission before starting LOHS on fresh installs
+        val act = activity as? MainActivity
+        if (!NearbyPermissions.hasHotspotPermissions(context) && act != null) {
+            act.requestRuntimePermissions(NearbyPermissions.hotspotPermissions()) {
+                if (NearbyPermissions.hasHotspotPermissions(context)) {
+                    startNow()
+                } else {
+                    call.reject("Nearby Wi-Fi permission is required to start Hotspot Direct", "PERMISSION_DENIED")
+                }
+            }
+        } else {
+            startNow()
         }
     }
 

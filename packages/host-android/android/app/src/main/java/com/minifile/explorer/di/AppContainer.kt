@@ -93,6 +93,11 @@ data class ToastPayload(
     val actionPath: String? = null,
 )
 
+data class DeepLinkTransferEvent(
+    val qrHandled: Boolean,
+    val message: String? = null,
+)
+
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -312,6 +317,7 @@ class AppContainer(context: Context) {
     val dynamicPaletteEvents = MutableSharedFlow<DynamicPaletteResponse>(extraBufferCapacity = 4)
     val storagePermissionEvents = MutableSharedFlow<Pair<Boolean, Boolean>>(extraBufferCapacity = 4)
     val toastEvents = MutableSharedFlow<ToastPayload>(extraBufferCapacity = 16)
+    val deepLinkTransferEvents = MutableSharedFlow<DeepLinkTransferEvent>(extraBufferCapacity = 4)
 
     @Volatile
     var pendingTabIntent: PendingTabIntent? = null
