@@ -455,6 +455,19 @@ public final class AppModel: ObservableObject {
 
   // MARK: Backends
 
+  /// Side-effect-free list of already-loaded external mount roots in `fsCache`.
+  /// Used by `MiniFileFileAccessGuard` so path checks never trigger bookmark resolution I/O
+  /// or user-facing unavailable toasts for disconnected external drives.
+  public var cachedExternalMountRoots: [URL] {
+    var roots: [URL] = []
+    for mount in mounts {
+      if let extFS = fsCache["ext:\(mount.id)"] as? LocalFileSystem {
+        roots.append(extFS.rootURL)
+      }
+    }
+    return roots
+  }
+
   /// Returns (and caches) the backend for an id.
   public func fileSystem(_ id: String) -> VirtualFileSystem? {
     if let fs = fsCache[id] { return fs }

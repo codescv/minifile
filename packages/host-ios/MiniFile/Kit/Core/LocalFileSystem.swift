@@ -37,21 +37,43 @@ public final class LocalFileSystem: VirtualFileSystem, @unchecked Sendable {
   }
 
   private func isInsideRoot(_ real: String) -> Bool {
-    real == rootReal || real.hasPrefix(rootReal == "/" ? "/" : rootReal + "/")
+    let realLower = real.lowercased()
+    let rootLower = rootReal.lowercased()
+    return realLower == rootLower
+      || realLower.hasPrefix(rootLower == "/" ? "/" : rootLower + "/")
   }
 
-  /// Maps a virtual path to a URL inside the root, enforcing the symlink jail.
+  /// Maps a virtual path to a URL inside the root, enforcing the symlink jail (including
+  /// dangling symlinks).
   public func resolve(_ path: String) throws -> URL {
     let comps = VfsPath.components(path)
     var url = rootURL
     for c in comps { url.appendPathComponent(c) }
-    // Resolve the deepest existing ancestor and make sure it stays inside the root.
-    var probe = url
-    var suffix: [String] = []
-    while !FileManager.default.fileExists(atPath: probe.path) && probe.path != rootURL.path {
-      suffix.insert(probe.lastPathComponent, at: 0)
-      probe.deleteLastPathComponent()
-      if suffix.count > comps.count { break }
+    let fm = FileManager.default
+    // Resolve the deepest existing ancestor (and follow any dangling symlink targets) so nothing
+    // can escape `rootURL`.
+    var probe = url.standardizedFileURL
+    var symlinkHops = 0
+    while !fm.fileExists(atPath: probe.path) && probe.path != rootURL.path && probe.path != "/" {
+      if let dest = try? fm.destinationOfSymbolicLink(atPath: probe.path) {
+        guard symlinkHops < 32 else { throw VfsError.pathTraversal(path) }
+        symlinkHops += 1
+        let parentResolved = probe.deletingLastPathComponent().resolvingSymlinksInPath()
+        let target =
+          dest.hasPrefix("/")
+          ? URL(fileURLWithPath: dest)
+          : parentResolved.appendingPathComponent(dest)
+        probe = target.standardizedFileURL
+        continue
+      }
+      let next = probe.deletingLastPathComponent()
+      if next.path == probe.path { break }
+      probe = next
+    }
+    if !fm.fileExists(atPath: probe.path),
+      (try? fm.destinationOfSymbolicLink(atPath: probe.path)) != nil
+    {
+      throw VfsError.pathTraversal(path)
     }
     let real = LocalFileSystem.realPath(probe)
     if !isInsideRoot(real) { throw VfsError.pathTraversal(path) }

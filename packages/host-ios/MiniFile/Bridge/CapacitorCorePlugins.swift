@@ -6,8 +6,8 @@ import UIKit
 public final class AppPlugin: CapacitorPlugin {
   public nonisolated static let appName = "Files"
   public nonisolated static let defaultBundleId = "com.minifile.explorer"
-  public nonisolated static let fallbackVersion = "2.0.0"
-  public nonisolated static let fallbackBuild = "20000"
+  public nonisolated static let fallbackVersion = "2.0.1"
+  public nonisolated static let fallbackBuild = "20001"
   private var observers: [NSObjectProtocol] = []
 
   public init() { super.init(pluginId: "App") }

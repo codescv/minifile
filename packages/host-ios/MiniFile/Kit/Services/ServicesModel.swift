@@ -1160,7 +1160,7 @@ public final class ServicesModel: ObservableObject {
   }
 
   private var appVersion: String {
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.1"
   }
 
   private var appBuild: Int {
@@ -1169,7 +1169,7 @@ public final class ServicesModel: ObservableObject {
     {
       return n
     }
-    return 20000
+    return 20001
   }
 
   public var effectiveHttpPort: UInt16 {

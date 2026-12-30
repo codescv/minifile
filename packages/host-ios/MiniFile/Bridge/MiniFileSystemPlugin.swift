@@ -257,6 +257,7 @@ public final class MiniFileSystemPlugin: CapacitorPlugin {
         s.httpShareRootPath = "/"
       } else {
         guard trimmed.hasPrefix("file://"),
+          !MiniFileFileAccessGuard.isDisallowedRawFilePath(trimmed, appModel: appModel),
           case .vfs(let fsId, let vp)? = MiniFileCanonicalPath.parse(
             trimmed, localRootURL: appModel.localFS.rootURL),
           fsId == "local",
@@ -283,6 +284,7 @@ public final class MiniFileSystemPlugin: CapacitorPlugin {
         s.ftpShareRootPath = nil
       } else {
         guard trimmed.hasPrefix("file://"),
+          !MiniFileFileAccessGuard.isDisallowedRawFilePath(trimmed, appModel: appModel),
           case .vfs(let fsId, let vp)? = MiniFileCanonicalPath.parse(
             trimmed, localRootURL: appModel.localFS.rootURL),
           fsId == "local",

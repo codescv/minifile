@@ -623,46 +623,30 @@ public final class MiniFileTransferPlugin: CapacitorPlugin {
     }
 
     var vfsItems: [VfsItem] = []
-    let outboxBase = PhotoAssetExporter.defaultOutboxBaseURL().standardizedFileURL
-      .resolvingSymlinksInPath().path
-    for raw in rawPaths {
-      if raw.hasPrefix("file://") {
-        let candidatePath = String(raw.dropFirst("file://".count))
-        let candidateURL = URL(fileURLWithPath: candidatePath)
-        let candReal = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
-        // Explicitly allow staged files strictly inside Caches/MiniFilePhotosOutbox/ (while
-        // blocking all private app dirs, Library, Application Support, Preferences, container root).
-        if candReal.hasPrefix(outboxBase + "/") {
-          guard MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel),
-            FileManager.default.fileExists(atPath: candReal)
-          else {
-            call.reject("Access denied for staged path", code: "PERMISSION_DENIED")
-            return
-          }
-          let stagedURL = URL(fileURLWithPath: candReal)
-          let fs = LocalFileSystem(
-            id: "send-staged", displayName: "Staged",
-            rootURL: stagedURL.deletingLastPathComponent(),
-            readOnly: true)
-          vfsItems.append(VfsItem(fs: fs, path: "/" + stagedURL.lastPathComponent))
-          continue
-        }
-        // Reject raw absolute sandbox paths outside Documents/ that are NOT virtual root-relative
-        // paths (e.g., file:///var/.../Library/Application Support/MiniFile/settings.json).
-        if FileManager.default.fileExists(atPath: candidatePath),
-          !MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel)
-        {
-          call.reject("Access denied for private path", code: "PERMISSION_DENIED")
-          return
-        }
+    for rawInput in rawPaths {
+      let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+      // Explicitly allow staged files strictly inside Caches/MiniFilePhotosOutbox/ (while
+      // blocking all private app dirs, Library, Application Support, Preferences, container root).
+      if let stagedURL = MiniFileFileAccessGuard.resolveOutboxFileURL(raw, appModel: appModel) {
+        let fs = LocalFileSystem(
+          id: "send-staged", displayName: "Staged",
+          rootURL: stagedURL.deletingLastPathComponent(),
+          readOnly: true)
+        vfsItems.append(VfsItem(fs: fs, path: "/" + stagedURL.lastPathComponent))
+        continue
+      }
+      // Reject raw absolute sandbox paths outside Documents/ that are NOT virtual root-relative
+      // paths (e.g., file:///var/.../Library/Application Support/MiniFile/settings.json).
+      if MiniFileFileAccessGuard.isDisallowedRawFilePath(raw, appModel: appModel) {
+        call.reject("Access denied for private path", code: "PERMISSION_DENIED")
+        return
       }
       if let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL),
         case .vfs(let fsId, let vPath) = parsed,
         let fs = appModel.fileSystem(fsId)
       {
-        if let localURL = fs.localURL(for: vPath),
-          !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
-        {
+        guard MiniFileFileAccessGuard.validateResolvedVfs(fs, path: vPath, appModel: appModel)
+        else {
           call.reject("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
           return
         }

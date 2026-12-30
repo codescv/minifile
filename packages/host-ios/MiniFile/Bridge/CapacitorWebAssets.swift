@@ -156,15 +156,17 @@ public enum CapacitorPathGuard {
 
     // 1. Exact canonical comparison against the real app sandbox Library / Application Support /
     //    Caches directories (permitting only files inside Caches/MiniFilePhotosOutbox/).
+    //    Resolve the existing Caches parent first so `outboxReal` matches `/private/var/...` even
+    //    before `MiniFilePhotosOutbox` is created, and compare case-insensitively on APFS.
     let fm = FileManager.default
-    let outboxReal: String? = fm.urls(for: .cachesDirectory, in: .userDomainMask).first.map {
-      $0.appendingPathComponent("MiniFilePhotosOutbox", isDirectory: true)
-        .standardizedFileURL.resolvingSymlinksInPath().path
+    let outboxLower: String? = fm.urls(for: .cachesDirectory, in: .userDomainMask).first.map {
+      var cachesReal = $0.standardizedFileURL.resolvingSymlinksInPath().path
+      if cachesReal.count > 1 && cachesReal.hasSuffix("/") { cachesReal.removeLast() }
+      return (cachesReal + "/MiniFilePhotosOutbox").lowercased()
     }
     let inRealOutbox: Bool = {
-      guard let outboxReal else { return false }
-      let cleanOutbox = outboxReal.hasSuffix("/") ? String(outboxReal.dropLast()) : outboxReal
-      return normalized.hasPrefix(cleanOutbox + "/")
+      guard let outboxLower else { return false }
+      return lower.hasPrefix(outboxLower + "/")
     }()
 
     for searchDir in [
@@ -175,7 +177,8 @@ public enum CapacitorPathGuard {
       if let url = fm.urls(for: searchDir, in: .userDomainMask).first {
         var dirReal = url.standardizedFileURL.resolvingSymlinksInPath().path
         if dirReal.count > 1 && dirReal.hasSuffix("/") { dirReal.removeLast() }
-        if normalized == dirReal || normalized.hasPrefix(dirReal + "/") {
+        let dirLower = dirReal.lowercased()
+        if lower == dirLower || lower.hasPrefix(dirLower + "/") {
           if searchDir == .libraryDirectory || searchDir == .cachesDirectory {
             if inRealOutbox { continue }
           }

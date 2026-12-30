@@ -903,7 +903,7 @@ public enum BridgeJson {
     let info = AppPlugin.info(bundle: bundle)
     let version = (info["version"] as? String) ?? AppPlugin.fallbackVersion
     let buildStr = (info["build"] as? String) ?? AppPlugin.fallbackBuild
-    let buildNum = Int(buildStr) ?? 20000
+    let buildNum = Int(buildStr) ?? 20001
     let pkg = (info["id"] as? String) ?? AppPlugin.defaultBundleId
     return [
       "platform": "ios",

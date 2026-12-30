@@ -236,24 +236,209 @@ public enum MiniFileFileAccessGuard {
       appModel.localFS.rootURL,
       PhotoAssetExporter.defaultOutboxBaseURL(),
     ]
-    for mount in appModel.mounts {
-      if let extFS = appModel.fileSystem("ext:\(mount.id)") as? LocalFileSystem {
-        roots.append(extFS.rootURL)
-      }
-    }
+    roots.append(contentsOf: appModel.cachedExternalMountRoots)
     return roots
   }
 
   private static func canonical(_ url: URL) -> String {
-    let p = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let std = url.standardizedFileURL
+    let fm = FileManager.default
+    var probe = std
+    var suffix: [String] = []
+    var symlinkHops = 0
+    while !fm.fileExists(atPath: probe.path) && probe.path != "/" {
+      if let dest = try? fm.destinationOfSymbolicLink(atPath: probe.path) {
+        guard symlinkHops < 32 else { return "" }
+        symlinkHops += 1
+        let parentResolved = probe.deletingLastPathComponent().resolvingSymlinksInPath()
+        let target =
+          dest.hasPrefix("/")
+          ? URL(fileURLWithPath: dest)
+          : parentResolved.appendingPathComponent(dest)
+        probe = target.standardizedFileURL
+        continue
+      }
+      suffix.append(probe.lastPathComponent)
+      let next = probe.deletingLastPathComponent()
+      if next.path == probe.path { break }
+      probe = next
+    }
+    if !fm.fileExists(atPath: probe.path),
+      (try? fm.destinationOfSymbolicLink(atPath: probe.path)) != nil
+    {
+      return ""
+    }
+    var resolved = probe.resolvingSymlinksInPath()
+    for comp in suffix.reversed() {
+      resolved.appendPathComponent(comp)
+    }
+    let p = resolved.standardizedFileURL.path
     if p.count > 1 && p.hasSuffix("/") { return String(p.dropLast()) }
     return p
   }
 
   private static func isSameOrDescendant(_ path: String, of root: String) -> Bool {
-    if path == root { return true }
-    let prefix = root == "/" ? "/" : root + "/"
-    return path.hasPrefix(prefix)
+    guard !path.isEmpty, !root.isEmpty else { return false }
+    let p = path.lowercased()
+    let r = root.lowercased()
+    if p == r { return true }
+    let prefix = r == "/" ? "/" : r + "/"
+    return p.hasPrefix(prefix)
+  }
+
+  private static func extractRawFileTail(_ rawPath: String) -> String? {
+    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.hasPrefix("file://") {
+      var tail = String(trimmed.dropFirst("file://".count))
+      if tail.lowercased().hasPrefix("localhost/") {
+        tail = String(tail.dropFirst("localhost".count))
+      } else if tail.lowercased() == "localhost" {
+        return ""
+      }
+      return tail
+    }
+    if trimmed.hasPrefix("/") {
+      return trimmed
+    }
+    return nil
+  }
+
+  /// Resolves a staged `file://` URL strictly inside `Caches/MiniFilePhotosOutbox/<session>/`.
+  @MainActor
+  public static func resolveOutboxFileURL(_ rawPath: String, appModel: AppModel) -> URL? {
+    let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasPrefix("file://"), let rawTail = extractRawFileTail(trimmed),
+      rawTail.hasPrefix("/"), !rawTail.allSatisfy({ $0 == "/" })
+    else { return nil }
+    let candidateURL = URL(fileURLWithPath: rawTail)
+    let candReal = canonical(candidateURL)
+    let outboxReal = canonical(PhotoAssetExporter.defaultOutboxBaseURL())
+    guard !candReal.isEmpty, !outboxReal.isEmpty,
+      candReal.lowercased() != outboxReal.lowercased(),
+      isSameOrDescendant(candReal, of: outboxReal),
+      isAllowedLocalFile(candidateURL, appModel: appModel),
+      FileManager.default.fileExists(atPath: candReal)
+    else { return nil }
+    return URL(fileURLWithPath: candReal)
+  }
+
+  /// Fail-closed check ensuring a resolved VFS target stays strictly inside allowed local roots.
+  @MainActor
+  public static func validateResolvedVfs(
+    _ fs: VirtualFileSystem, path: String, appModel: AppModel
+  ) -> Bool {
+    if let localFS = fs as? LocalFileSystem {
+      guard let localURL = localFS.localURL(for: path) else { return false }
+      return isAllowedLocalFile(
+        localURL, allowedRoots: [localFS.rootURL], privateDirs: defaultPrivateDirectories())
+    }
+    if let localURL = fs.localURL(for: path) {
+      return isAllowedLocalFile(localURL, appModel: appModel)
+    }
+    return true
+  }
+
+  /// Determines whether a `file://` (or bare `/`) path passed across the Capacitor bridge is an
+  /// unauthorized raw filesystem path targeting the app sandbox container or private app data
+  /// (outside allowed roots), rather than a canonical virtual path under `On My iPhone` (`localFS`).
+  ///
+  /// - Canonical local root (`file:///`, `file://`, `/`) always targets `localFS.rootURL`
+  ///   (`Documents/`), never the real POSIX root `/`.
+  /// - Virtual user paths whose names happen to match OS root directories (e.g. `file:///Library`,
+  ///   `file:///Library/Caches`, `file:///tmp`, `file:///var`, `file:///System`) resolve strictly
+  ///   inside `Documents/` via `LocalFileSystem` and are NOT falsely rejected.
+  @MainActor
+  public static func isDisallowedRawFilePath(_ rawPath: String, appModel: AppModel) -> Bool {
+    guard let rawTail = extractRawFileTail(rawPath) else { return false }
+    if rawTail.isEmpty || rawTail.allSatisfy({ $0 == "/" }) { return false }
+    guard rawTail.hasPrefix("/") else { return false }
+    return isDisallowedRawFilePath(
+      rawPath,
+      localRootURL: appModel.localFS.rootURL,
+      allowedRoots: allowedLocalRoots(appModel: appModel),
+      privateDirs: defaultPrivateDirectories())
+  }
+
+  public static func isDisallowedRawFilePath(
+    _ rawPath: String,
+    localRootURL: URL,
+    allowedRoots: [URL],
+    privateDirs: [URL]? = nil
+  ) -> Bool {
+    guard let rawTail = extractRawFileTail(rawPath) else { return false }
+    if rawTail.isEmpty || rawTail.allSatisfy({ $0 == "/" }) {
+      return false
+    }
+    guard rawTail.hasPrefix("/") else { return false }
+
+    let candURL = URL(fileURLWithPath: rawTail)
+    let candReal = canonical(candURL)
+    guard !candReal.isEmpty else { return true }
+
+    // Raw paths already inside an allowed root (Documents/, mounted external folder, or
+    // Caches/MiniFilePhotosOutbox/<session>/...) are permitted.
+    if isAllowedLocalFile(candURL, allowedRoots: allowedRoots, privateDirs: privateDirs) {
+      return false
+    }
+
+    // 1. Reject raw paths inside the app sandbox container (or a test Documents container) that
+    //    fall outside allowed roots (e.g. `<Container>`, `<Container>/Library/...`,
+    //    `<Container>/tmp/...`).
+    let resolvedPriv = (privateDirs ?? defaultPrivateDirectories()).map(canonical)
+      .filter { !$0.isEmpty }
+    let tmpReal = canonical(FileManager.default.temporaryDirectory)
+    let tmpLower = tmpReal.lowercased()
+    var containerRoots = Set<String>()
+    for p in resolvedPriv {
+      let url = URL(fileURLWithPath: p)
+      if url.lastPathComponent.lowercased() == "library" {
+        let parent = canonical(url.deletingLastPathComponent())
+        if !parent.isEmpty, parent != "/", parent.lowercased() != tmpLower {
+          containerRoots.insert(parent)
+        }
+      }
+    }
+    let localReal = canonical(localRootURL)
+    if !localReal.isEmpty {
+      let localRealURL = URL(fileURLWithPath: localReal)
+      if localRealURL.lastPathComponent.lowercased() == "documents" {
+        let docsParent = canonical(localRealURL.deletingLastPathComponent())
+        if !docsParent.isEmpty, docsParent != "/", docsParent.lowercased() != tmpLower {
+          containerRoots.insert(docsParent)
+        }
+      }
+    }
+    for container in containerRoots {
+      if isSameOrDescendant(candReal, of: container) {
+        return true
+      }
+    }
+
+    // 2. Reject raw paths inside any private directory (Library, Application Support, Caches).
+    for p in resolvedPriv {
+      if isSameOrDescendant(candReal, of: p) {
+        return true
+      }
+    }
+
+    // 3. Reject synthetic Apple app-container private paths and always-blocked bridge/OTA names,
+    //    WITHOUT blocking legitimate user virtual subfolders like `file:///Library/Caches` or
+    //    `file:///Library/Preferences` inside `Documents/`.
+    let lower = candReal.lowercased()
+    let comps = lower.split(separator: "/").map(String.init)
+    if comps.last == "native-bridge.js" || comps.contains("vibeota") || comps.contains("vibe_ota") {
+      return true
+    }
+    let looksLikeAppleContainer =
+      lower.contains("/containers/data/application/")
+      || lower.contains("/var/mobile/containers/")
+      || lower.contains("/coresimulator/devices/")
+    if looksLikeAppleContainer && CapacitorPathGuard.isBlockedPrivatePath(candReal) {
+      return true
+    }
+
+    return false
   }
 
   public static func isAllowedLocalFile(
@@ -277,8 +462,10 @@ public enum MiniFileFileAccessGuard {
       // allowed root nested beneath that private dir (e.g. Caches/MiniFilePhotosOutbox/<session>/).
       if isSameOrDescendant(candReal, of: p) {
         let inNestedAllowedRoot = canonicalRoots.contains { root in
-          root != p && root.hasPrefix(p + "/") && candReal != root
-            && candReal.hasPrefix(root + "/")
+          !root.isEmpty && root.lowercased() != p.lowercased()
+            && isSameOrDescendant(root, of: p)
+            && candReal.lowercased() != root.lowercased()
+            && isSameOrDescendant(candReal, of: root)
         }
         if !inNestedAllowedRoot { return false }
       }
@@ -307,7 +494,10 @@ public enum MiniFileFileAccessGuard {
     }
     let baseReal = canonical(outboxBaseURL)
     let candReal = canonical(standardized)
-    guard candReal != baseReal, candReal.hasPrefix(baseReal + "/") else {
+    guard !baseReal.isEmpty, !candReal.isEmpty,
+      candReal.lowercased() != baseReal.lowercased(),
+      isSameOrDescendant(candReal, of: baseReal)
+    else {
       return nil
     }
     return URL(fileURLWithPath: candReal, isDirectory: true)
@@ -522,7 +712,12 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
       let fs = await MainActor.run { [weak appModel] in appModel?.fileSystem(fsId) }
       guard let fs else { return nil }
       let fileURL: URL
-      if let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs) {
+      if fs is LocalFileSystem {
+        guard let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs)
+        else { return nil }
+        fileURL = jailed
+      } else if let rawURL = fs.localURL(for: path) {
+        guard let jailed = verifyJailedLocalURL(rawURL, inside: fs) else { return nil }
         fileURL = jailed
       } else {
         guard let materialized = try? await AppModel.materialize(VfsItem(fs: fs, path: path)) else {
@@ -578,7 +773,17 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
     case .vfs(let fsId, let path):
       let fs = await MainActor.run { [weak appModel] in appModel?.fileSystem(fsId) }
       guard let fs else { return nil }
-      if let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs) {
+      if fs is LocalFileSystem {
+        guard let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs)
+        else { return nil }
+        let size =
+          ((try? FileManager.default.attributesOfItem(atPath: jailed.path))?[.size] as? NSNumber)?
+          .int64Value ?? 0
+        return .localFile(
+          url: jailed, mimeType: CapacitorMIME.type(forPath: jailed.path), size: size)
+      }
+      if let rawURL = fs.localURL(for: path) {
+        guard let jailed = verifyJailedLocalURL(rawURL, inside: fs) else { return nil }
         let size =
           ((try? FileManager.default.attributesOfItem(atPath: jailed.path))?[.size] as? NSNumber)?
           .int64Value ?? 0
@@ -614,7 +819,10 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
     guard let payload = tokens.unseal(token, expectedKind: .text) else { return nil }
     guard let (fs, path) = await resolveVfsItem(payload.p) else { return nil }
     let limit = max(1024, min(20 * 1024 * 1024, maxBytes ?? (20 * 1024 * 1024)))
-    if let rawURL = fs.localURL(for: path), verifyJailedLocalURL(rawURL, inside: fs) == nil {
+    if fs is LocalFileSystem {
+      guard let rawURL = fs.localURL(for: path), verifyJailedLocalURL(rawURL, inside: fs) != nil
+      else { return nil }
+    } else if let rawURL = fs.localURL(for: path), verifyJailedLocalURL(rawURL, inside: fs) == nil {
       return nil
     }
     guard let raw = try? await fs.readData(path, limit: limit) else { return nil }

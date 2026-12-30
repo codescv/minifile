@@ -343,19 +343,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
   /// defense-in-depth so both direct `ph:` paths and staged outbox paths work cleanly in
   /// `resolveVfs`, `transfer`, and `shareItems`).
   private func resolveOutboxFileURL(_ rawPath: String) -> URL? {
-    guard rawPath.hasPrefix("file://") else { return nil }
-    let rawTail = String(rawPath.dropFirst("file://".count))
-    guard rawTail.hasPrefix("/") else { return nil }
-    let candidateURL = URL(fileURLWithPath: rawTail)
-    let candReal = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
-    var outboxReal = PhotoAssetExporter.defaultOutboxBaseURL()
-      .standardizedFileURL.resolvingSymlinksInPath().path
-    if outboxReal.count > 1 && outboxReal.hasSuffix("/") { outboxReal.removeLast() }
-    guard candReal.hasPrefix(outboxReal + "/"),
-      MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel),
-      FileManager.default.fileExists(atPath: candReal)
-    else { return nil }
-    return URL(fileURLWithPath: candReal)
+    MiniFileFileAccessGuard.resolveOutboxFileURL(rawPath, appModel: appModel)
   }
 
   private func resolveVfs(_ rawPath: String) throws -> (
@@ -370,15 +358,10 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         readOnly: true)
       return (stagedFS, "staged-outbox", "/" + stagedURL.lastPathComponent)
     }
-    // Reject raw sandbox paths pointing outside allowed roots (e.g., Application Support / Library).
-    if rawPath.hasPrefix("file://") {
-      let rawTail = String(rawPath.dropFirst("file://".count))
-      if rawTail.hasPrefix("/"), FileManager.default.fileExists(atPath: rawTail) {
-        let url = URL(fileURLWithPath: rawTail)
-        if !MiniFileFileAccessGuard.isAllowedLocalFile(url, appModel: appModel) {
-          throw CapacitorPluginError("Access denied for private path", code: "PERMISSION_DENIED")
-        }
-      }
+    // Reject raw sandbox paths pointing outside allowed roots (e.g., Application Support / Library),
+    // while always permitting canonical virtual paths like `file:///` or `file:///Library`.
+    if MiniFileFileAccessGuard.isDisallowedRawFilePath(rawPath, appModel: appModel) {
+      throw CapacitorPluginError("Access denied for private path", code: "PERMISSION_DENIED")
     }
     guard
       let parsed = MiniFileCanonicalPath.parse(rawPath, localRootURL: appModel.localFS.rootURL),
@@ -389,9 +372,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     guard let fs = appModel.fileSystem(fsId) else {
       throw CapacitorPluginError("Storage backend unavailable: \(fsId)", code: "UNAVAILABLE")
     }
-    if let localURL = fs.localURL(for: vPath),
-      !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
-    {
+    guard MiniFileFileAccessGuard.validateResolvedVfs(fs, path: vPath, appModel: appModel) else {
       throw CapacitorPluginError("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
     }
     return (fs, fsId, vPath)
@@ -2044,6 +2025,10 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject("Missing or invalid path/kind", code: "INVALID_ARGUMENT")
       return
     }
+    if MiniFileFileAccessGuard.isDisallowedRawFilePath(raw, appModel: appModel) {
+      call.reject("Access denied for private path", code: "PERMISSION_DENIED")
+      return
+    }
     let resolver = streamResolver
     let localRoot = appModel.localFS.rootURL
     guard let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: localRoot) else {
@@ -2076,9 +2061,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         call.reject("Backend unavailable", code: "UNAVAILABLE")
         return
       }
-      if let localURL = fs.localURL(for: vPath),
-        !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
-      {
+      guard MiniFileFileAccessGuard.validateResolvedVfs(fs, path: vPath, appModel: appModel) else {
         call.reject("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
         return
       }
@@ -2108,6 +2091,24 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject("Missing path or presenter", code: "INVALID_ARGUMENT")
       return
     }
+    if let stagedURL = resolveOutboxFileURL(raw) {
+      Task { @MainActor in
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true, options: [])
+        let player = AVPlayer(playerItem: AVPlayerItem(url: stagedURL))
+        let playerVC = AVPlayerViewController()
+        playerVC.player = player
+        presenter.present(playerVC, animated: true) {
+          player.play()
+          call.resolve()
+        }
+      }
+      return
+    }
+    if MiniFileFileAccessGuard.isDisallowedRawFilePath(raw, appModel: appModel) {
+      call.reject("Access denied for private path", code: "PERMISSION_DENIED")
+      return
+    }
     guard let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL)
     else {
       call.reject("Invalid path", code: "INVALID_ARGUMENT")
@@ -2125,6 +2126,11 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         case .vfs(let fsId, let vPath):
           guard let fs = appModel.fileSystem(fsId) else {
             throw CapacitorPluginError("Storage unavailable", code: "UNAVAILABLE")
+          }
+          guard MiniFileFileAccessGuard.validateResolvedVfs(fs, path: vPath, appModel: appModel)
+          else {
+            throw CapacitorPluginError(
+              "Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
           }
           if let icloud = fs as? ICloudThumbnailProviding,
             let req = try? await icloud.streamingMediaRequest(for: vPath),
@@ -2192,6 +2198,9 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
             urls.append(stagedURL)
             continue
           }
+          if MiniFileFileAccessGuard.isDisallowedRawFilePath(raw, appModel: appModel) {
+            throw CapacitorPluginError("Access denied for private path", code: "PERMISSION_DENIED")
+          }
           guard
             let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL)
           else { continue }
@@ -2202,9 +2211,8 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
             }
           case .vfs(let fsId, let vPath):
             if let fs = appModel.fileSystem(fsId) {
-              if let localURL = fs.localURL(for: vPath),
-                !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
-              {
+              guard MiniFileFileAccessGuard.validateResolvedVfs(fs, path: vPath, appModel: appModel)
+              else {
                 throw CapacitorPluginError(
                   "Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
               }
