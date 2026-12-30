@@ -12,8 +12,6 @@ import {
   CopyIcon,
   ExpandLessIcon,
   ExpandMoreIcon,
-  HotspotIcon,
-  QrCodeIcon,
   RefreshIcon,
   SmartphoneIcon,
   VisibilityIcon,
@@ -29,7 +27,6 @@ export function TransferScreen({ active }: { active: boolean }) {
     capabilities,
     settings,
     transferSnapshot,
-    setModals,
     updateSettings,
     showSnackbar,
     t,
@@ -130,38 +127,6 @@ export function TransferScreen({ active }: { active: boolean }) {
                 </button>
               </div>
             )}
-
-            {/* Single-line Hotspot Direct & Scan QR buttons */}
-            <div className="mf-flex-row">
-              <button
-                type="button"
-                className="mf-btn mf-btn-tonal mf-flex-1"
-                data-testid="hotspot-direct-btn"
-                onClick={() => setModals((m) => ({ ...m, hotspotDirectOpen: true }))}
-              >
-                <HotspotIcon size={18} />
-                <span className="mf-truncate">{NEARBY_COPY_EN.HOTSPOT_DIRECT_LABEL}</span>
-              </button>
-              <button
-                type="button"
-                className="mf-btn mf-btn-outlined mf-flex-1"
-                data-testid="scan-qr-btn"
-                onClick={async () => {
-                  const res = await platform.transfer.scanQrCode({
-                    title: NEARBY_COPY_EN.SCAN_QR_LABEL,
-                  });
-                  if (res.status === 'SCANNED' && res.rawText) {
-                    const handled = await platform.transfer.handleQrPayload({ rawText: res.rawText });
-                    if (handled.message) showSnackbar(handled.message);
-                  } else if (res.status === 'MANUAL') {
-                    setModals((m) => ({ ...m, qrManualFallbackOpen: true }));
-                  }
-                }}
-              >
-                <QrCodeIcon size={18} />
-                <span className="mf-truncate">{NEARBY_COPY_EN.SCAN_QR_LABEL}</span>
-              </button>
-            </div>
 
             {peers.length === 0 ? (
               <div className="mf-text-muted">{transferEmptyState(settings.peerDiscoverable)}</div>

@@ -93,24 +93,26 @@ class DirectInstallCoordinatorTest {
     }
 
     @Test
-    fun toolsScreenAndLifecycleWireDirectInstallAndResume() {
+    fun capacitorPluginAndLifecycleWireDirectInstallAndResume() {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
+        while (root != null && !(File(root, "pnpm-workspace.yaml").isFile && File(root, "packages/host-android/android/app").isDirectory)) {
             root = root.parentFile
         }
         val repoRoot = checkNotNull(root) { "Could not locate repository root" }
-        val tools = File(repoRoot, "app/src/main/java/com/minifile/explorer/ui/screens/ToolsScreen.kt").readText()
-        val mainActivity = File(repoRoot, "app/src/main/java/com/minifile/explorer/MainActivity.kt").readText()
-        val updateManager = File(repoRoot, "app/src/main/java/com/minifile/explorer/data/update/UpdateManager.kt").readText()
+        val androidJava = File(repoRoot, "packages/host-android/android/app/src/main/java/com/minifile/explorer")
+        val settingsScreen = File(repoRoot, "packages/ui/src/screens/SettingsScreen.tsx").readText()
+        val systemPlugin = File(androidJava, "bridge/MiniFileSystemPlugin.kt").readText()
+        val mainActivity = File(androidJava, "MainActivity.kt").readText()
+        val updateManager = File(androidJava, "data/update/UpdateManager.kt").readText()
 
         // One tap on "Download & Install" downloads + verifies, then installs without a second tap
-        assertTrue(tools.contains("\"Download & Install\""))
-        assertTrue(tools.contains("onReadyToInstall = { triggerInstall() }"))
+        assertTrue(settingsScreen.contains("downloadAndInstallApk()"))
+        assertTrue(systemPlugin.contains("onReadyToInstall = {"))
+        assertTrue(systemPlugin.contains("launchReadyApkInstaller()"))
         // Re-trigger button stays in Ready state if the user dismissed the system installer dialog
-        assertTrue(tools.contains("\"Install update\""))
-        assertTrue(tools.contains("is UpdateUiState.Ready -> triggerInstall()"))
+        assertTrue(settingsScreen.contains("installReadyApk()"))
         // Unknown-sources settings opened directly (no extra confirmation dialog) + resume auto-install
-        assertTrue(mainActivity.contains("runCatching { context.startActivity(intent) }"))
+        assertTrue(systemPlugin.contains("runCatching { hostCtx.startActivity(res.settingsIntent) }"))
         assertFalse(mainActivity.contains("unknownSourcesIntent"))
         assertTrue(mainActivity.contains("container.updateManager.onHostResume(this)"))
         assertTrue(updateManager.contains("directInstallCoordinator.onApkVerified("))

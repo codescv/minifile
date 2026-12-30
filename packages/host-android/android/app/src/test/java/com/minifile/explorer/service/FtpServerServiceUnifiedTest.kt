@@ -20,22 +20,24 @@ class FtpServerServiceUnifiedTest {
     @Test
     fun transferScreen_usesUnifiedSwitch_andDropsDirectHotspotCard() {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
+        while (root != null && !(File(root, "pnpm-workspace.yaml").isFile && File(root, "packages/host-android/android/app").isDirectory)) {
             root = root.parentFile
         }
-        val base = File(checkNotNull(root), "app/src/main/java/com/minifile/explorer")
-        val screen = File(base, "ui/screens/WirelessScreen.kt").readText()
-        assertTrue(screen.contains("FtpServerService.startBoth(context)"))
-        assertTrue(screen.contains("FtpServerService.stopBoth(context)"))
-        assertTrue(!screen.contains("DirectHotspotButtons("))
+        val repoRoot = checkNotNull(root)
+        val base = File(repoRoot, "packages/host-android/android/app/src/main/java/com/minifile/explorer")
+        val plugin = File(base, "bridge/MiniFileTransferPlugin.kt").readText()
+        val screen = File(repoRoot, "packages/ui/src/screens/TransferScreen.tsx").readText()
+        assertTrue(plugin.contains("FtpServerService.startBoth(context)"))
+        assertTrue(plugin.contains("FtpServerService.stopBoth(context)"))
+        assertTrue(!screen.contains("DirectHotspotButtons"))
         assertTrue(!screen.contains("\"Direct Hotspot\""))
-        // iOS section order: Nearby Devices → HTTP & FTP Server → Transfer Settings → Activity.
-        val order = listOf("key = \"nearby-devices\"", "key = \"file-server\"", "key = \"transfer-settings\"", "key = \"activity\"")
+        assertTrue(!screen.contains("hotspot-direct-btn"))
+        // iOS/Android section order: Nearby Devices → HTTP & FTP Server → Transfer Settings → Activity.
+        val order = listOf("t('nearby_devices')", "t('file_server_title')", "t('transfer_settings')", "t('activity')")
         val idx = order.map { screen.indexOf(it) }
         assertTrue("sections missing: $idx", idx.all { it >= 0 })
         assertEquals(idx.sorted(), idx)
-        assertTrue(screen.contains("viewModel.setDiscoverable("))
-        assertTrue(screen.contains("Str.ACTIVITY_LOG_COUNT"))
+        assertTrue(screen.contains("platform.transfer.setDiscoverable("))
 
         val service = File(base, "service/FtpServerService.kt").readText()
         val launch = service.substringAfter("private fun launchHttpEngine()")

@@ -1,5 +1,0 @@
-"NSLocalNetworkUsageDescription" = "Files uses the local network and peer-to-peer Wi-Fi to run its HTTP and FTP servers, discover nearby MiniFile devices, and transfer files directly between devices without a router.";
-"NSBluetoothAlwaysUsageDescription" = "Files uses Bluetooth to find nearby phones and transfer files directly between them, with no QR code or Wi-Fi password.";
-"NSCameraUsageDescription" = "Files uses the camera to scan QR codes for direct hotspot and peer connections.";
-"NSPhotoLibraryUsageDescription" = "Files accesses your photo library so you can browse photos and videos, send originals to nearby devices, or save quick crops and trims.";
-"NSPhotoLibraryAddUsageDescription" = "Files saves photos and videos you export or receive from nearby devices into your photo library.";

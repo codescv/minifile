@@ -19,13 +19,14 @@ class HotspotHandoffWiringTest {
 
     private val repoRoot: File by lazy {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
+        while (root != null && !(File(root, "pnpm-workspace.yaml").isFile && File(root, "packages/host-android/android/app").isDirectory)) {
             root = root.parentFile
         }
         checkNotNull(root) { "Could not locate repository root" }
     }
 
-    private fun src(rel: String) = File(repoRoot, "app/src/main/java/com/minifile/explorer/$rel").readText()
+    private fun src(rel: String) = File(repoRoot, "packages/host-android/android/app/src/main/java/com/minifile/explorer/$rel").readText()
+    private fun uiSrc(rel: String) = File(repoRoot, "packages/ui/src/$rel").readText()
 
     private fun lohsS(): String = src("service/BlePeerCoordinator.kt")
         .substringAfter("suspend fun runLohsS(): LinkResult {")
@@ -66,25 +67,24 @@ class HotspotHandoffWiringTest {
         val cancel = ble.substringAfter("fun cancelLink() {").substringBefore("fun dismissLinkUi()")
         assertTrue(cancel.contains("activeSendAbort.getAndSet(null)?.let { abort -> runCatching { abort() } }"))
 
-        val vm = src("ui/MainViewModel.kt")
-        val send = vm.substringAfter("private suspend fun sendOverNegotiatedLink(").substringBefore("private fun releaseJoinedNetworkIfTarget(")
-        assertTrue(send.contains("deps.setLinkSendAbort(onLinkCancel)"))
-        assertTrue(send.contains("deps.setLinkSendAbort(null)"))
+        val orchestrator = src("service/PeerSendOrchestrator.kt")
+        val send = orchestrator.substringAfter("private suspend fun sendOverNegotiatedLink(").substringBefore("private fun resolveUriSendItems(")
+        assertTrue(send.contains("setLinkSendAbort(onLinkCancel)"))
+        assertTrue(send.contains("setLinkSendAbort(null)"))
         assertTrue(send.contains("ReannounceRetry.run("))
         assertTrue(send.contains("abortActive = { client.cancelActive() }"))
-        assertTrue(send.contains("val uiSink = deps.linkProgressSink(sink)"))
-        assertTrue(vm.contains("runPeerSend(peer, sendItems, client, sink, bleFallback) { deps.operationRegistry.cancel(opId) }"))
-        assertTrue(vm.contains("setLinkSendAbort = { container.blePeerCoordinator.setActiveSendAbort(it) }"))
-        assertTrue(vm.contains("linkProgressSink = { container.blePeerCoordinator.linkProgressSink(it) }"))
+        assertTrue(send.contains("val uiSink = linkProgressSink(sink)"))
+        assertTrue(orchestrator.contains("runPeerSend(peer, sendItems, client, sink, bleFallback) { operationRegistry.cancel(opId) }"))
+
+        val container = src("di/AppContainer.kt")
+        assertTrue(container.contains("setLinkSendAbort = { blePeerCoordinator.setActiveSendAbort(it) }"))
+        assertTrue(container.contains("linkProgressSink = { blePeerCoordinator.linkProgressSink(it) }"))
     }
 
     @Test
     fun activeOperationsSheet_neverCoversTheLinkDialog() {
-        val activity = src("MainActivity.kt")
-        val block = activity.substringAfter("val primaryOpId = activeOps.firstOrNull()?.id")
-            .substringBefore("// Operation completion")
-        assertTrue(block.contains("val linkDialogShown = bleLinkUi != null"))
-        assertTrue(block.contains("LaunchedEffect(primaryOpId, activeOps.isEmpty(), linkDialogShown)"))
-        assertTrue(block.contains("} else if (linkDialogShown) {\n            showActiveOpsSheet = false"))
+        val app = uiSrc("app/App.tsx")
+        assertTrue(app.contains("<BleLinkDialog linkUi={transferSnapshot?.bleLinkUi ?? null} />"))
+        assertTrue(app.contains("open={modals.activeOperationsOpen && !transferSnapshot?.bleLinkUi}"))
     }
 }

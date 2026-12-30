@@ -287,15 +287,17 @@ class FeedbackEmailTargetResolverTest {
     }
 
     @Test
-    fun `manifest queries file_paths and ToolsScreen launcher satisfy multi-attachment contract`() {
+    fun `manifest queries file_paths and Capacitor feedback plugin satisfy multi-attachment contract`() {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
+        while (root != null && !(File(root, "pnpm-workspace.yaml").isFile && File(root, "packages/host-android/android/app").isDirectory)) {
             root = root.parentFile
         }
         val repoRoot = checkNotNull(root) { "Could not locate repository root" }
-        val manifest = File(repoRoot, "app/src/main/AndroidManifest.xml").readText()
-        val filePaths = File(repoRoot, "app/src/main/res/xml/file_paths.xml").readText()
-        val tools = File(repoRoot, "app/src/main/java/com/minifile/explorer/ui/screens/ToolsScreen.kt").readText()
+        val androidMain = File(repoRoot, "packages/host-android/android/app/src/main")
+        val manifest = File(androidMain, "AndroidManifest.xml").readText()
+        val filePaths = File(androidMain, "res/xml/file_paths.xml").readText()
+        val systemPlugin = File(androidMain, "java/com/minifile/explorer/bridge/MiniFileSystemPlugin.kt").readText()
+        val feedbackDialog = File(repoRoot, "packages/ui/src/components/FeedbackDialog.tsx").readText()
 
         assertTrue(manifest.contains("<queries>"))
         assertTrue(manifest.contains("android.intent.action.SENDTO"))
@@ -311,14 +313,14 @@ class FeedbackEmailTargetResolverTest {
 
         assertTrue(filePaths.contains("""path="feedback/""""))
 
-        assertTrue(tools.contains("FeedbackEmailTargetResolver.resolveComposeTargets("))
-        assertTrue(tools.contains("context.grantUriPermission(target.packageName, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)"))
-        assertTrue(tools.contains("intent.component = ComponentName(spec.packageName, explicitClass)"))
-        assertTrue(tools.contains("Intent.ACTION_SEND_MULTIPLE"))
-        assertTrue(tools.contains("putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streamUris))"))
-        assertTrue(tools.contains("clip.addItem(ClipData.Item(uris[i]))"))
-        assertTrue(tools.contains("var includeRecentLogs by rememberSaveable { mutableStateOf(true) }"))
-        assertFalse(tools.contains("selector = Intent(Intent.ACTION_SENDTO"))
-        assertFalse(tools.contains("useMailtoSelector"))
+        assertTrue(systemPlugin.contains("FeedbackEmailTargetResolver.resolveComposeTargets("))
+        assertTrue(systemPlugin.contains("context.grantUriPermission(target.packageName, attachmentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)"))
+        assertTrue(systemPlugin.contains("intent.component = ComponentName(packageName, className)"))
+        assertTrue(systemPlugin.contains("Intent.ACTION_SEND_MULTIPLE"))
+        assertTrue(systemPlugin.contains("putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(streamUris))"))
+        assertTrue(systemPlugin.contains("clip.addItem(ClipData.Item(uris[i]))"))
+        assertTrue(feedbackDialog.contains("useState(true)"))
+        assertFalse(systemPlugin.contains("selector = Intent(Intent.ACTION_SENDTO"))
+        assertFalse(systemPlugin.contains("useMailtoSelector"))
     }
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   NEARBY_COPY_EN,
   nearbyEmptyState,
@@ -18,6 +18,15 @@ export function SendToDeviceSheet({
   const { platform, transferSnapshot, setModals, showSnackbar, t } = useApp();
   const [manualAddress, setManualAddress] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const isOpen = Boolean(paths && paths.length > 0);
+  useEffect(() => {
+    if (!isOpen) return;
+    void platform.transfer.setPeerBrowsingActive({ active: true }).catch(() => {});
+    return () => {
+      void platform.transfer.setPeerBrowsingActive({ active: false }).catch(() => {});
+    };
+  }, [isOpen, platform]);
 
   if (!paths || paths.length === 0) return null;
 
@@ -59,6 +68,7 @@ export function SendToDeviceSheet({
         <button
           type="button"
           className="mf-btn mf-btn-tonal mf-flex-1"
+          data-testid="hotspot-direct-btn"
           onClick={() => {
             onClose();
             setModals((m) => ({ ...m, hotspotDirectOpen: true }));
@@ -70,6 +80,7 @@ export function SendToDeviceSheet({
         <button
           type="button"
           className="mf-btn mf-btn-outlined mf-flex-1"
+          data-testid="scan-qr-btn"
           onClick={async () => {
             const res = await platform.transfer.scanQrCode({ title: NEARBY_COPY_EN.SCAN_QR_LABEL });
             if (res.status === 'SCANNED' && res.rawText) {

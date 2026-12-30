@@ -12,13 +12,22 @@ test('Transfer Tab, HTTP & FTP Server, Hotspot Direct pull-only password & Conse
   await page.getByRole('button', { name: 'Accept' }).click();
   await expect(page.getByTestId('peer-consent-dialog')).toHaveCount(0);
 
-  // Switch to Transfer tab
+  // Switch to Transfer tab (4-section iOS/Android aligned layout, no Direct Hotspot buttons on tab)
   await page.getByTestId('nav-tab-transfer').click();
   await expect(page.getByTestId('transfer-screen')).toBeVisible();
+  await expect(page.getByTestId('transfer-screen').getByTestId('hotspot-direct-btn')).toHaveCount(0);
 
   // Enable unified HTTP & FTP server
   await page.getByRole('switch', { name: 'HTTP & FTP Server' }).click();
   await expect(page.getByTestId('server-running-details')).toBeVisible();
+
+  // Open SendToDeviceSheet from Browse -> Documents -> notes.md -> Hotspot Direct
+  await page.getByTestId('nav-tab-browse').click();
+  await page.getByTestId('volume-row-primary').click();
+  await page.getByTestId('file-row-Documents').click();
+  await page.getByTestId('file-row-notes.md').locator('button.mf-row-leading').click();
+  await page.getByTestId('selection-bottom-bar').getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(page.getByTestId('send-to-device-sheet')).toBeVisible();
 
   // Open Hotspot Direct sheet, start hotspot, verify QR + pull-only password reveal & clear on close
   await page.getByTestId('hotspot-direct-btn').click();
@@ -30,7 +39,8 @@ test('Transfer Tab, HTTP & FTP Server, Hotspot Direct pull-only password & Conse
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('hotspot-direct-sheet')).toHaveCount(0);
 
-  // Reopen -> password MUST be masked again (cleared on close)
+  // Reopen via SendToDeviceSheet -> password MUST be masked again (cleared on close)
+  await page.getByTestId('selection-bottom-bar').getByRole('button', { name: 'Send', exact: true }).click();
   await page.getByTestId('hotspot-direct-btn').click();
   await expect(page.getByTestId('hotspot-password-value')).toHaveText('••••••••');
 

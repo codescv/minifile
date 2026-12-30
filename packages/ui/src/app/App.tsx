@@ -19,7 +19,7 @@ import { HotspotDirectSheet } from '../components/HotspotDirectSheet.js';
 import { FolderIcon, SettingsIcon, TransferIcon } from '../components/Icons.js';
 import { JoinHotspotDialog } from '../components/JoinHotspotDialog.js';
 import { NomediaOverviewDialog } from '../components/NomediaOverviewDialog.js';
-import { PeerConsentDialog } from '../components/PeerConsentDialog.js';
+import { BleLinkDialog, PeerConsentDialog } from '../components/PeerConsentDialog.js';
 import { SnackbarHost } from '../components/Primitives.js';
 import { PropertiesSheet } from '../components/PropertiesSheet.js';
 import { QrManualFallbackDialog } from '../components/QrManualFallbackDialog.js';
@@ -222,8 +222,8 @@ function MiniFileShell() {
         </div>
       </div>
 
-      {/* Floating Active Operations Pill */}
-      {activeOperations.length > 0 && (
+      {/* Floating Active Operations Pill (suppressed while BLE link dialog is shown) */}
+      {activeOperations.length > 0 && !transferSnapshot?.bleLinkUi && (
         <div style={{ padding: '4px 16px' }}>
           <button
             type="button"
@@ -304,6 +304,7 @@ function MiniFileShell() {
       {/* Global Sheets & Dialogs */}
       <SaveSharedFilesSheet share={incomingShare} />
       <PeerConsentDialog consent={transferSnapshot?.pendingConsent ?? null} />
+      <BleLinkDialog linkUi={transferSnapshot?.bleLinkUi ?? null} />
       <JoinHotspotDialog joinState={transferSnapshot?.joinState ?? null} />
       <HotspotDirectSheet
         open={modals.hotspotDirectOpen}
@@ -335,7 +336,7 @@ function MiniFileShell() {
         }}
       />
       <ActiveOperationsSheet
-        open={modals.activeOperationsOpen}
+        open={modals.activeOperationsOpen && !transferSnapshot?.bleLinkUi}
         onClose={() => setModals((m) => ({ ...m, activeOperationsOpen: false }))}
       />
       <FeedbackDialog

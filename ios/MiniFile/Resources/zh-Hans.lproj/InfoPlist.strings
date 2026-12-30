@@ -1,5 +1,0 @@
-"NSLocalNetworkUsageDescription" = "Files 需要使用本地网络和点对点 Wi-Fi 以运行 HTTP/FTP 服务器、发现附近的 MiniFile 设备，并在无需路由器的情况下在设备间直传文件。";
-"NSBluetoothAlwaysUsageDescription" = "Files 需要使用蓝牙以发现附近手机并直接传输文件，无需扫描 QR 码或输入 Wi-Fi 密码。";
-"NSCameraUsageDescription" = "Files 需要使用相机扫描 QR 码，以便直连热点或附近设备。";
-"NSPhotoLibraryUsageDescription" = "Files 需要访问您的相册，以便浏览照片和视频、将原图直传给附近设备或保存轻量裁切与剪辑结果。";
-"NSPhotoLibraryAddUsageDescription" = "Files 需要添加相册权限，以便将接收或导出的照片和视频保存到您的系统相册。";

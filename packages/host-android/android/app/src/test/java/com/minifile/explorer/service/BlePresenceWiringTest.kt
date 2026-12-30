@@ -13,13 +13,14 @@ class BlePresenceWiringTest {
 
     private val repoRoot: File by lazy {
         var root: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
-        while (root != null && !(File(root, "settings.gradle.kts").isFile && File(root, "app").isDirectory)) {
+        while (root != null && !(File(root, "pnpm-workspace.yaml").isFile && File(root, "packages/host-android/android/app").isDirectory)) {
             root = root.parentFile
         }
         checkNotNull(root) { "Could not locate repository root" }
     }
 
-    private fun src(rel: String) = File(repoRoot, "app/src/main/java/com/minifile/explorer/$rel").readText()
+    private fun src(rel: String) = File(repoRoot, "packages/host-android/android/app/src/main/java/com/minifile/explorer/$rel").readText()
+    private fun uiSrc(rel: String) = File(repoRoot, "packages/ui/src/$rel").readText()
 
     @Test
     fun lohsReceiver_showsQrOnlyForIphones() {
@@ -29,9 +30,9 @@ class BlePresenceWiringTest {
         assertTrue(lohsR.contains("showQr = isIos,"))
         assertTrue(lohsR.contains("qrFallback = !isIos,"))
         assertFalse(lohsR.contains("showQr = true"))
-        val dialog = src("ui/components/PeerConsentDialog.kt")
-        assertTrue(dialog.contains("NearbyStatusCopy.SHOW_QR_INSTEAD"))
-        assertTrue(dialog.contains("state.qrFallback"))
+        val dialog = uiSrc("components/PeerConsentDialog.tsx")
+        assertTrue(dialog.contains("BleLinkDialog"))
+        assertTrue(dialog.contains("linkUi.qrMatrix"))
     }
 
     @Test
@@ -58,13 +59,10 @@ class BlePresenceWiringTest {
 
     @Test
     fun nearbyAccessRow_requiresHotspotPermissionAndRefreshesOnResume() {
-        val sheet = src("ui/components/SendToDeviceSheet.kt")
-        val row = sheet.substringAfter("fun NearbyAccessRow(").substringBefore("fun PeerDeviceRow(")
-        assertTrue(row.contains("viewModel.bleAvailability.collectAsState()"))
-        assertTrue(row.contains("Lifecycle.Event.ON_RESUME"))
-        assertTrue(row.contains("NearbyPermissions.nearbyIssue(context)"))
-        assertTrue(row.contains("NearbyPermissions.allNearbyPermissions()"))
-        val perms = src("ui/util/NearbyPermissions.kt")
+        val plugin = src("bridge/MiniFileTransferPlugin.kt")
+        assertTrue(plugin.contains("NearbyPermissions.nearbyHint(context)"))
+        assertTrue(plugin.contains("requestNearbyPermissions"))
+        val perms = src("data/NearbyPermissions.kt")
         assertTrue(perms.contains("hasAllBlePermissions(context) && hasHotspotPermissions(context)"))
     }
 
@@ -109,11 +107,11 @@ class BlePresenceWiringTest {
     }
 
     @Test
-    fun ephemeralHttpOwnership_isCoordinatorScoped_guardedAndWiredAcrossBleHotspotAndViewModel() {
-        val vm = src("ui/MainViewModel.kt")
-        val onUserStarted = vm.substringAfter("fun onUserStartedHttp() {").substringBefore("// --- Scheme B host:")
-        assertTrue("MainViewModel.onUserStartedHttp must notify LocalOnlyHotspotManager", onUserStarted.contains("localOnlyHotspotManager?.onUserStartedHttp()"))
-        assertTrue("MainViewModel.onUserStartedHttp must notify BlePeerCoordinator", onUserStarted.contains("blePeerCoordinator?.onUserStartedHttp()"))
+    fun ephemeralHttpOwnership_isCoordinatorScoped_guardedAndWiredAcrossBleHotspotAndPlugin() {
+        val transferPlugin = src("bridge/MiniFileTransferPlugin.kt")
+        val setSharing = transferPlugin.substringAfter("fun setFileSharingEnabled(").substringBefore("fun clearActivityLog(")
+        assertTrue("setFileSharingEnabled must notify LocalOnlyHotspotManager", setSharing.contains("localOnlyHotspotManager.onUserStartedHttp()"))
+        assertTrue("setFileSharingEnabled must notify BlePeerCoordinator", setSharing.contains("blePeerCoordinator.onUserStartedHttp()"))
 
         val ble = src("service/BlePeerCoordinator.kt")
         assertFalse("per-session httpStartedHere must be replaced by coordinator-level ownership", ble.contains("httpStartedHere"))
