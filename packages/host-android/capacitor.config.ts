@@ -16,9 +16,10 @@ const config: CapacitorConfig = {
     androidScheme: 'https',
   },
   plugins: {
-    // Disabled intentionally: all remote I/O executes in proven native Kotlin/Swift engines.
+    // Disabled intentionally: all remote I/O executes in proven native Kotlin/Swift engines,
+    // and MainActivity manages edge-to-edge insets & system bar appearance directly.
     CapacitorHttp: { enabled: false },
-    SystemBars: { insetsHandling: 'disable' },
+    SystemBars: { disabled: true, insetsHandling: 'disable' },
   },
 };
 

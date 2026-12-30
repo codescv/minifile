@@ -1,7 +1,7 @@
 {
   "name": "minifile-monorepo",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "MiniFile (Files) v2.0.0 — Unified Capacitor 8 (Android / iOS) monorepo.",
   "license": "MIT",
   "type": "module",

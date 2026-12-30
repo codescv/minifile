@@ -1,6 +1,6 @@
 {
   "name": "@minifile/platform",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "MiniFile (Files) frozen Capacitor 8 plugin contracts, stream URL builders, capabilities, and adapters.",
   "license": "MIT",
   "type": "module",

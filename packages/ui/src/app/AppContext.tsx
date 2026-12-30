@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -188,7 +189,7 @@ export function applyDynamicPaletteToRoot(tokens: DynamicPaletteTokensDto | null
 const DEFAULT_SETTINGS: UnifiedSettingsDto = {
   appLanguage: 'en',
   resolvedLanguage: 'en',
-  themeMode: 'DARK',
+  themeMode: 'SYSTEM',
   dynamicColor: false,
   showHidden: false,
   viewMode: 'LIST',
@@ -333,6 +334,8 @@ declare global {
   interface Window {
     __minifileHandleBack?: () => boolean;
     __minifilePlatform?: MiniFilePlatform;
+    __minifileNativeSystemDark?: boolean;
+    __minifileOnNativeSystemDarkChange?: (dark: boolean) => void;
   }
 }
 
@@ -355,7 +358,11 @@ export function AppProvider({
   const [capabilities, setCapabilities] = useState<PlatformCapabilitiesDto>(DEFAULT_MOCK_CAPABILITIES);
   const [settings, setSettings] = useState<UnifiedSettingsDto>(DEFAULT_SETTINGS);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    if (typeof window === 'undefined') return true;
+    if (typeof window.__minifileNativeSystemDark === 'boolean') {
+      return window.__minifileNativeSystemDark;
+    }
+    if (!window.matchMedia) return true;
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
   const [dynamicPalette, setDynamicPalette] = useState<DynamicPaletteResponseDto>({ supported: false });
@@ -572,22 +579,48 @@ export function AppProvider({
     }
   }, [platform, handleBridgeError]);
 
-  // Track OS prefers-color-scheme
+  // Track OS prefers-color-scheme (with authoritative native host override on Android)
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
+    if (typeof window === 'undefined') return;
+    const onNativeChange = (dark: boolean) => {
+      setSystemPrefersDark(Boolean(dark));
+    };
+    window.__minifileOnNativeSystemDarkChange = onNativeChange;
+    if (typeof window.__minifileNativeSystemDark === 'boolean') {
+      setSystemPrefersDark(window.__minifileNativeSystemDark);
+    }
+    if (!window.matchMedia) {
+      return () => {
+        if (window.__minifileOnNativeSystemDarkChange === onNativeChange) {
+          delete window.__minifileOnNativeSystemDarkChange;
+        }
+      };
+    }
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (ev: MediaQueryListEvent) => setSystemPrefersDark(ev.matches);
+    const handler = (ev: MediaQueryListEvent) => {
+      // On hosts that push authoritative OS night-mode state (Android Configuration.UI_MODE_NIGHT_MASK),
+      // ignore potentially stale WebView prefers-color-scheme events.
+      if (typeof window.__minifileNativeSystemDark === 'boolean') return;
+      setSystemPrefersDark(ev.matches);
+    };
     mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
+    return () => {
+      mq.removeEventListener('change', handler);
+      if (window.__minifileOnNativeSystemDarkChange === onNativeChange) {
+        delete window.__minifileOnNativeSystemDarkChange;
+      }
+    };
   }, []);
 
   // Apply data-theme, <html lang>, system bars, and Android 12+ Material You CSSOM tokens
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.theme = resolvedDark ? 'dark' : 'light';
       document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
     }
-    void platform.system.setSystemBarTheme({ dark: resolvedDark }).catch(() => {});
+    if (ready) {
+      void platform.system.setSystemBarTheme({ dark: resolvedDark }).catch(() => {});
+    }
 
     if (capabilities.hasDynamicColor && settings.dynamicColor && dynamicPalette.supported) {
       applyDynamicPaletteToRoot(
@@ -597,6 +630,7 @@ export function AppProvider({
       applyDynamicPaletteToRoot(null);
     }
   }, [
+    ready,
     resolvedDark,
     lang,
     platform,

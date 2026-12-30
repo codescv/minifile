@@ -26,6 +26,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.getcapacitor.Bridge
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.BridgeWebViewClient
@@ -41,6 +44,7 @@ import com.minifile.explorer.bridge.MiniFileSystemPlugin
 import com.minifile.explorer.bridge.MiniFileTransferPlugin
 import com.minifile.explorer.bridge.MiniFileVfsPlugin
 import com.minifile.explorer.core.i18n.AppI18n
+import com.minifile.explorer.core.model.ThemeMode
 import com.minifile.explorer.data.AndroidVolumeProvider
 import com.minifile.explorer.data.share.ShareIntentExtractor
 import com.minifile.explorer.data.update.InstallLaunchResult
@@ -72,6 +76,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class MainActivity : BridgeActivity() {
 
+    companion object {
+        private const val COLOR_BG_DARK = 0xFF1E1F24.toInt()
+        private const val COLOR_BG_LIGHT = 0xFFFAF9FD.toInt()
+
+        internal fun isNightUiMode(uiMode: Int): Boolean =
+            (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+        internal fun resolveEffectiveDarkTheme(themeMode: ThemeMode, uiMode: Int): Boolean = when (themeMode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> isNightUiMode(uiMode)
+        }
+
+        internal fun buildSystemThemeSyncScript(isSystemDark: Boolean): String =
+            "(function(){window.__minifileNativeSystemDark=$isSystemDark;" +
+                "if(typeof window.__minifileOnNativeSystemDarkChange==='function'){" +
+                "try{window.__minifileOnNativeSystemDarkChange($isSystemDark);}catch(e){}" +
+                "}})();"
+    }
+
     private val container: AppContainer
         get() = (application as MiniFileApplication).container
 
@@ -88,6 +112,7 @@ class MainActivity : BridgeActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val otaReadyConfirmed = AtomicBoolean(false)
     private var otaReadyCallback: Runnable? = null
+    private var systemThemeScriptHandler: ScriptHandler? = null
 
     private lateinit var permissionLauncher: ActivityResultLauncher<Array<String>>
     private var pendingPermissionCallback: ((Map<String, Boolean>) -> Unit)? = null
@@ -162,20 +187,38 @@ class MainActivity : BridgeActivity() {
         setupEdgeToEdgeAndSafeArea()
 
         bridge?.let { b ->
+            val initialDark = resolveEffectiveDark()
             b.addWebViewListener(
                 object : WebViewListener() {
                     override fun onPageCommitVisible(view: WebView, url: String) {
                         syncSafeAreaCssVars()
+                        syncSystemThemeToWebView()
                     }
 
                     override fun onPageLoaded(view: WebView) {
                         syncSafeAreaCssVars()
+                        syncSystemThemeToWebView()
                     }
                 },
             )
             b.webView?.let { wv ->
-                wv.postDelayed({ syncSafeAreaCssVars() }, 150)
-                wv.postDelayed({ syncSafeAreaCssVars() }, 600)
+                wv.setBackgroundColor(if (initialDark) COLOR_BG_DARK else COLOR_BG_LIGHT)
+                wv.postDelayed(
+                    {
+                        if (isFinishing || isDestroyed) return@postDelayed
+                        syncSafeAreaCssVars()
+                        syncSystemThemeToWebView()
+                    },
+                    150,
+                )
+                wv.postDelayed(
+                    {
+                        if (isFinishing || isDestroyed) return@postDelayed
+                        syncSafeAreaCssVars()
+                        syncSystemThemeToWebView()
+                    },
+                    600,
+                )
             }
         }
 
@@ -203,6 +246,7 @@ class MainActivity : BridgeActivity() {
                 }
             }
             installGuardedServiceWorkerClient()
+            installDocumentStartSystemThemeScript(isNightUiMode(resources.configuration.uiMode))
         }
     }
 
@@ -234,6 +278,7 @@ class MainActivity : BridgeActivity() {
         super.onResume()
         window?.let { ViewCompat.requestApplyInsets(it.decorView) }
         syncSafeAreaCssVars()
+        syncSystemThemeToWebView()
 
         val hasAllFiles = AndroidVolumeProvider.hasAllFilesAccess(this)
         val hasMediaLoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -261,6 +306,10 @@ class MainActivity : BridgeActivity() {
         super.onConfigurationChanged(newConfig)
         val locale = newConfig.locales[0] ?: Locale.getDefault()
         AppI18n.onSystemLocaleChanged(locale)
+        val systemDark = isNightUiMode(newConfig.uiMode)
+        installDocumentStartSystemThemeScript(systemDark)
+        syncSystemThemeToWebView(systemDark)
+        setSystemBarAppearance(resolveEffectiveDark(newConfig))
         // Emit updated Android 12+ Material You palette tokens on theme/wallpaper/config changes
         container.dynamicPaletteEvents.tryEmit(DynamicPaletteResolver.resolve(this))
         window?.let { ViewCompat.requestApplyInsets(it.decorView) }
@@ -268,6 +317,8 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { systemThemeScriptHandler?.remove() }
+        systemThemeScriptHandler = null
         otaWatchdog.disarm()
         MiniFileOtaRuntime.clearOnAppReadyCallback(otaReadyCallback)
         otaReadyCallback = null
@@ -295,6 +346,9 @@ class MainActivity : BridgeActivity() {
             val controller = WindowCompat.getInsetsController(w, w.decorView)
             controller.isAppearanceLightStatusBars = !dark
             controller.isAppearanceLightNavigationBars = !dark
+            val bg = if (dark) COLOR_BG_DARK else COLOR_BG_LIGHT
+            w.decorView.setBackgroundColor(bg)
+            bridge?.webView?.setBackgroundColor(bg)
         }
     }
 
@@ -329,6 +383,11 @@ class MainActivity : BridgeActivity() {
             }
             w.attributes = lp
         }
+        val initialDark = resolveEffectiveDark()
+        val insetsController = WindowCompat.getInsetsController(w, w.decorView)
+        insetsController.isAppearanceLightStatusBars = !initialDark
+        insetsController.isAppearanceLightNavigationBars = !initialDark
+        w.decorView.setBackgroundColor(if (initialDark) COLOR_BG_DARK else COLOR_BG_LIGHT)
         val decorView = w.decorView
         val content = findViewById<android.view.View>(android.R.id.content)
         content?.setPadding(0, 0, 0, 0)
@@ -375,6 +434,35 @@ class MainActivity : BridgeActivity() {
             safeBottomDp,
             safeLeftDp,
         )
+        wv.post { wv.evaluateJavascript(js, null) }
+    }
+
+    private fun resolveEffectiveDark(config: Configuration = resources.configuration): Boolean =
+        resolveEffectiveDarkTheme(
+            themeMode = container.settingsRepository.settings.value.themeMode,
+            uiMode = config.uiMode,
+        )
+
+    private fun installDocumentStartSystemThemeScript(isSystemDark: Boolean) {
+        val wv = bridge?.webView ?: return
+        runCatching {
+            systemThemeScriptHandler?.remove()
+            systemThemeScriptHandler = null
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                systemThemeScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    wv,
+                    "window.__minifileNativeSystemDark=$isSystemDark;",
+                    setOf("https://localhost", "http://localhost"),
+                )
+            }
+        }
+    }
+
+    private fun syncSystemThemeToWebView(
+        isSystemDark: Boolean = isNightUiMode(resources.configuration.uiMode),
+    ) {
+        val wv = bridge?.webView ?: return
+        val js = buildSystemThemeSyncScript(isSystemDark)
         wv.post { wv.evaluateJavascript(js, null) }
     }
 

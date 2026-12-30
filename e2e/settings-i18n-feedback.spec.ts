@@ -57,3 +57,38 @@ test('iOS Settings strictly hides manual APK updater and shows passive Web OTA s
   await assertZeroCspViolations(page);
   audit.assertClean();
 });
+
+test('Android SYSTEM theme follows light colorScheme and live native system dark toggles', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const audit = await attachStrictSecurityAudit(page);
+
+  await page.goto('/?platform=android&theme=system&dynamic=1');
+  await expect(page.getByTestId('storage-home-screen')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(250, 249, 253)');
+
+  // Simulate Android onConfigurationChanged switching OS to dark and back to light
+  await page.evaluate(() => {
+    window.__minifileNativeSystemDark = true;
+    window.__minifileOnNativeSystemDarkChange?.(true);
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(30, 31, 36)');
+
+  await page.evaluate(() => {
+    window.__minifileNativeSystemDark = false;
+    window.__minifileOnNativeSystemDarkChange?.(false);
+  });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(250, 249, 253)');
+
+  // Once native signal is authoritative, stale media-query flips do not override it
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+  await assertZeroCspViolations(page);
+  audit.assertClean();
+});
