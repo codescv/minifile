@@ -1,0 +1,1437 @@
+{
+  "schemaVersion": 1,
+  "dtos": {
+    "bridgeError": {
+      "message": "Google Drive access token expired; re-authentication required.",
+      "code": "AUTH_REQUIRED",
+      "data": {
+        "kind": "gdrive",
+        "serverId": "gdrive-01"
+      }
+    },
+    "workspaceExportFormat": {
+      "id": "pdf",
+      "label": "PDF Document (.pdf)",
+      "mimeType": "application/pdf",
+      "fileExtension": "pdf"
+    },
+    "vfsNode": {
+      "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+      "name": "IMG_20260401_120000.jpg",
+      "isDirectory": false,
+      "size": 4821904,
+      "lastModifiedMs": 1775044800000,
+      "mimeType": "image/jpeg",
+      "isHidden": false,
+      "canRead": true,
+      "canWrite": true,
+      "isSymlink": false,
+      "childCount": -1,
+      "hasNomedia": false,
+      "posixPermissions": "rw-r--r--",
+      "thumbToken": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+      "exportFormats": [
+        {
+          "id": "pdf",
+          "label": "PDF Document (.pdf)",
+          "mimeType": "application/pdf",
+          "fileExtension": "pdf"
+        }
+      ]
+    },
+    "vfsNodeSymlink": {
+      "path": "file:///storage/emulated/0/Documents/latest-report.md",
+      "name": "latest-report.md",
+      "isDirectory": false,
+      "size": 2048,
+      "lastModifiedMs": 1775044805000,
+      "mimeType": "text/markdown",
+      "isHidden": false,
+      "canRead": true,
+      "canWrite": true,
+      "isSymlink": true,
+      "symlinkTarget": "file:///storage/emulated/0/Documents/2026-q1.md",
+      "childCount": -1,
+      "hasNomedia": false,
+      "posixPermissions": "lrwxrwxrwx"
+    },
+    "volume": {
+      "id": "primary",
+      "name": "Internal Storage",
+      "kind": "PRIMARY",
+      "rootPath": "file:///storage/emulated/0",
+      "totalBytes": 256000000000,
+      "freeBytes": 94120000000,
+      "localUsedBytes": 161880000000,
+      "receivedBytes": 1073741824,
+      "isMounted": true,
+      "needsGrant": false,
+      "subtitle": "/storage/emulated/0"
+    },
+    "favorite": {
+      "id": "fav-download",
+      "name": "Download",
+      "path": "file:///storage/emulated/0/Download",
+      "isDirectory": true,
+      "createdAtMs": 1775000000000,
+      "lastUsedAtMs": 1775044000000,
+      "order": 0,
+      "color": 2841535
+    },
+    "serverBookmarkFtp": {
+      "id": "ftp-01",
+      "kind": "ftp",
+      "name": "Home NAS",
+      "displayUrl": "ftp://192.168.1.20:2121/media",
+      "rootPath": "ftp://ftp-01/media",
+      "createdAtMs": 1775001000000,
+      "host": "192.168.1.20",
+      "port": 2121,
+      "anonymous": false,
+      "username": "media",
+      "hasPassword": true,
+      "useUTF8": true,
+      "initialPath": "/media"
+    },
+    "serverBookmarkGDrive": {
+      "id": "gdrive-01",
+      "kind": "gdrive",
+      "name": "Personal Drive",
+      "displayUrl": "gdrive://user@example.com/",
+      "rootPath": "gdrive://gdrive-01/",
+      "createdAtMs": 1775002000000,
+      "initialPath": "/",
+      "email": "user@example.com",
+      "authMode": "BROWSER_PKCE",
+      "accountName": "user@example.com",
+      "clientId": "304560912778-example.apps.googleusercontent.com",
+      "hasClientSecret": true
+    },
+    "serverBookmarkICloud": {
+      "id": "icloud-01",
+      "kind": "icloud",
+      "name": "iCloud Drive",
+      "displayUrl": "icloud://apple@example.com/",
+      "rootPath": "icloud://icloud-01/",
+      "createdAtMs": 1775003000000,
+      "appleId": "apple@example.com",
+      "region": "AUTO",
+      "isChinaMainland": false
+    },
+    "trustedPhone": {
+      "id": 1,
+      "numberWithDialCode": "+1 (•••) •••-0199",
+      "pushMode": "sms"
+    },
+    "gdriveSignInStates": [
+      {
+        "phase": "IDLE"
+      },
+      {
+        "phase": "WAITING_FOR_BROWSER",
+        "authUrl": "https://accounts.google.com/o/oauth2/v2/auth?client_id=example&response_type=code"
+      },
+      {
+        "phase": "VERIFYING"
+      },
+      {
+        "phase": "SUCCESS",
+        "server": {
+          "id": "gdrive-01",
+          "kind": "gdrive",
+          "name": "Personal Drive",
+          "displayUrl": "gdrive://user@example.com/",
+          "rootPath": "gdrive://gdrive-01/",
+          "createdAtMs": 1775002000000,
+          "initialPath": "/",
+          "email": "user@example.com",
+          "authMode": "BROWSER_PKCE",
+          "hasClientSecret": false
+        },
+        "isReauth": false
+      },
+      {
+        "phase": "ERROR",
+        "code": "AUTH_REQUIRED",
+        "message": "Sign-in cancelled or denied."
+      }
+    ],
+    "icloudSignInStates": [
+      {
+        "phase": "IDLE"
+      },
+      {
+        "phase": "SIGNING_IN"
+      },
+      {
+        "phase": "NEED_2FA",
+        "mode": "PUSH",
+        "smsTarget": "+1 (•••) •••-0199",
+        "chinaSwitched": false,
+        "trustedPhones": [
+          {
+            "id": 1,
+            "numberWithDialCode": "+1 (•••) •••-0199",
+            "pushMode": "sms"
+          }
+        ],
+        "error": "Incorrect verification code."
+      },
+      {
+        "phase": "SELECT_SMS_PHONE",
+        "trustedPhones": [
+          {
+            "id": 1,
+            "numberWithDialCode": "+1 (•••) •••-0199",
+            "pushMode": "sms"
+          }
+        ]
+      },
+      {
+        "phase": "NEED_PCS_APPROVAL",
+        "serverId": "icloud-01",
+        "service": "drive",
+        "message": "Approve web access on a trusted Apple device."
+      },
+      {
+        "phase": "SUCCESS",
+        "server": {
+          "id": "icloud-01",
+          "kind": "icloud",
+          "name": "iCloud Drive",
+          "displayUrl": "icloud://apple@example.com/",
+          "rootPath": "icloud://icloud-01/",
+          "createdAtMs": 1775003000000,
+          "appleId": "apple@example.com",
+          "region": "AUTO",
+          "isChinaMainland": false
+        },
+        "isReauth": true
+      },
+      {
+        "phase": "ERROR",
+        "code": "ICLOUD_2FA_REQUIRED",
+        "message": "Two-factor verification timed out."
+      }
+    ],
+    "incomingShareState": {
+      "sessionId": "share-sess-01",
+      "items": [
+        {
+          "id": "share-item-1",
+          "name": "notes.txt",
+          "editedName": "meeting-notes.txt",
+          "size": 1024,
+          "isDirectory": false,
+          "mimeType": "text/plain",
+          "isTextSnippet": true
+        }
+      ],
+      "skippedUnsafeCount": 0,
+      "defaultDestinationPath": "file:///storage/emulated/0/Download",
+      "defaultDestinationLabel": "Download",
+      "quickDestinations": [
+        {
+          "id": "qd-downloads",
+          "label": "Download",
+          "path": "file:///storage/emulated/0/Download",
+          "kind": "DOWNLOADS"
+        }
+      ]
+    },
+    "directorySort": {
+      "by": "NAME",
+      "ascending": true,
+      "foldersFirst": true
+    },
+    "listDirectoryOptions": {
+      "path": "file:///storage/emulated/0/DCIM/Camera",
+      "includeHidden": false,
+      "sort": {
+        "by": "DATE",
+        "ascending": false,
+        "foldersFirst": true
+      },
+      "filterQuery": "IMG_",
+      "limit": 500,
+      "offset": 0,
+      "requestId": "req-dir-01"
+    },
+    "listDirectoryResult": {
+      "requestId": "req-dir-01",
+      "snapshotId": "dir-snap-0001",
+      "dirNode": {
+        "path": "file:///storage/emulated/0/DCIM/Camera",
+        "name": "Camera",
+        "isDirectory": true,
+        "size": -1,
+        "lastModifiedMs": 1775044800000,
+        "mimeType": "inode/directory",
+        "isHidden": false,
+        "canRead": true,
+        "canWrite": true,
+        "isSymlink": false,
+        "childCount": 1200,
+        "hasNomedia": false
+      },
+      "items": [
+        {
+          "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+          "name": "IMG_20260401_120000.jpg",
+          "isDirectory": false,
+          "size": 4821904,
+          "lastModifiedMs": 1775044800000,
+          "mimeType": "image/jpeg",
+          "isHidden": false,
+          "canRead": true,
+          "canWrite": true,
+          "isSymlink": false,
+          "childCount": -1,
+          "hasNomedia": false,
+          "thumbToken": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ"
+        }
+      ],
+      "offset": 0,
+      "totalCount": 1200,
+      "hasMore": true,
+      "isReadOnly": false,
+      "softNotice": "Showing first 500 of 1,200 items",
+      "isMediaRootCandidate": true,
+      "resolvedLens": "GALLERY"
+    },
+    "listDirectoryPageResult": {
+      "items": [
+        {
+          "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120500.jpg",
+          "name": "IMG_20260401_120500.jpg",
+          "isDirectory": false,
+          "size": 3100221,
+          "lastModifiedMs": 1775045100000,
+          "mimeType": "image/jpeg",
+          "isHidden": false,
+          "canRead": true,
+          "canWrite": true,
+          "isSymlink": false,
+          "childCount": -1,
+          "hasNomedia": false,
+          "thumbToken": "m8P4qW1eR5tY9uI2oP6aS0dF4gH8jK2lZ6xC0vB4nM8qW2eR6tY0uI4oP8aS"
+        }
+      ],
+      "offset": 500,
+      "totalCount": 1200,
+      "hasMore": true
+    },
+    "snapshotIndexRanges": [
+      {
+        "start": 0,
+        "end": 500
+      },
+      {
+        "start": 1000,
+        "end": 1200
+      }
+    ],
+    "snapshotPathsResult": {
+      "paths": [
+        "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+        "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120500.jpg"
+      ]
+    },
+    "readTextFileResult": {
+      "text": "hello world\n",
+      "charset": "UTF-8",
+      "bom": "UTF8",
+      "eol": "LF",
+      "sizeBytes": 15,
+      "canWrite": true,
+      "hardViewerOnly": false,
+      "truncated": false
+    },
+    "readTextFileStreamResult": {
+      "streamUrl": "/_minifile_stream_/text/r7T2vY6bN0mK4pQ8wX2zC6vB0nM4qW8eR2tY6uI0oP4aS8dF2gH6jK0lZ4xC?charset=UTF-8",
+      "charset": "UTF-8",
+      "bom": "NONE",
+      "eol": "LF",
+      "sizeBytes": 5242880,
+      "canWrite": false,
+      "hardViewerOnly": false,
+      "truncated": false
+    },
+    "listZipEntriesResult": {
+      "entries": [
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "size": 4096,
+          "compressedSize": 1512,
+          "lastModifiedMs": 1775044800000,
+          "isSafe": true
+        }
+      ],
+      "unsafeCount": 0,
+      "exceedsBombThreshold": false
+    },
+    "pdfOpenResult": {
+      "sessionId": "pdfsess_9f8e7d6c5b4a3210fedcba98",
+      "pageCount": 2,
+      "pages": [
+        {
+          "index": 0,
+          "widthPt": 612,
+          "heightPt": 792
+        },
+        {
+          "index": 1,
+          "widthPt": 612,
+          "heightPt": 792
+        }
+      ],
+      "lastReadPage": 1
+    },
+    "pdfSearchResult": {
+      "matches": [
+        {
+          "pageIndex": 0,
+          "snippet": "...MiniFile v2.0.0 architecture...",
+          "rects": [
+            {
+              "x": 72.5,
+              "y": 144.0,
+              "w": 120.25,
+              "h": 14.0
+            }
+          ]
+        }
+      ]
+    },
+    "streamUrlResult": {
+      "token": "k9L3mN7pQ1rS5tU9vW3xY7zA1bC5dE9fG3hI7jK1lM5nO9pQ3rS7tU1vW5xY",
+      "url": "/_minifile_stream_/media/k9L3mN7pQ1rS5tU9vW3xY7zA1bC5dE9fG3hI7jK1lM5nO9pQ3rS7tU1vW5xY",
+      "mimeType": "video/mp4",
+      "sizeBytes": 3221225472
+    },
+    "galleryItem": {
+      "mediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+      "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+      "name": "IMG_20260401_120000.jpg",
+      "kind": "IMAGE",
+      "mime": "image/jpeg",
+      "sizeBytes": 4821904,
+      "bestDateMs": 1775044800000,
+      "modifiedMs": 1775044800000,
+      "width": 4032,
+      "height": 3024,
+      "orientation": 0,
+      "durationMs": 0,
+      "bucketDir": "file:///storage/emulated/0/DCIM/Camera",
+      "geo": {
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "flags": {
+        "livePhoto": false,
+        "hdr": true,
+        "slowMo": false,
+        "edited": false,
+        "favorite": true,
+        "hiddenByNomedia": false
+      },
+      "canWrite": true
+    },
+    "timelineSection": {
+      "id": "day-2026-04-01",
+      "title": "Apr 1, 2026",
+      "subtitle": "Tokyo",
+      "placeClusterId": "place-tokyo-01",
+      "startIndex": 0,
+      "count": 24,
+      "dateMs": 1775001600000
+    },
+    "galleryAlbum": {
+      "id": "album-recents",
+      "title": "Recents",
+      "count": 420,
+      "coverMediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+      "isSmartAlbum": true
+    },
+    "gallerySnapshotHeader": {
+      "requestId": "req-gal-01",
+      "snapshotId": "gal-snap-0001",
+      "stage": "FULL",
+      "totalCount": 420,
+      "photoCount": 380,
+      "videoCount": 40,
+      "sections": [
+        {
+          "id": "day-2026-04-01",
+          "title": "Apr 1, 2026",
+          "subtitle": "Tokyo",
+          "placeClusterId": "place-tokyo-01",
+          "startIndex": 0,
+          "count": 24,
+          "dateMs": 1775001600000
+        }
+      ],
+      "albums": [
+        {
+          "id": "album-recents",
+          "title": "Recents",
+          "count": 420,
+          "coverMediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+          "isSmartAlbum": true
+        }
+      ],
+      "directSubfolders": [
+        {
+          "name": "RAW",
+          "path": "file:///storage/emulated/0/DCIM/Camera/RAW"
+        }
+      ],
+      "nonMediaDirectCount": 2,
+      "hiddenByNomedia": false,
+      "truncatedByBudget": false,
+      "isRefreshingGeo": false,
+      "initialItems": [
+        {
+          "mediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+          "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+          "name": "IMG_20260401_120000.jpg",
+          "kind": "IMAGE",
+          "mime": "image/jpeg",
+          "sizeBytes": 4821904,
+          "bestDateMs": 1775044800000,
+          "modifiedMs": 1775044800000,
+          "width": 4032,
+          "height": 3024,
+          "orientation": 0,
+          "durationMs": 0,
+          "flags": {
+            "livePhoto": false,
+            "hdr": true,
+            "slowMo": false,
+            "edited": false,
+            "favorite": true,
+            "hiddenByNomedia": false
+          },
+          "canWrite": true
+        }
+      ]
+    },
+    "imageEditRecipe": {
+      "rotateDegrees": 90,
+      "flipHorizontal": false,
+      "crop": {
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.8,
+        "h": 0.8
+      }
+    },
+    "imageEditProbe": {
+      "width": 4032,
+      "height": 3024,
+      "mime": "image/jpeg",
+      "isHeic": false,
+      "isLivePhoto": false,
+      "canReplaceOriginal": true,
+      "existingRecipe": {
+        "rotateDegrees": 0,
+        "flipHorizontal": false
+      },
+      "previewUrl": "/_minifile_stream_/image/a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6?maxPx=2048"
+    },
+    "videoEditProbe": {
+      "durationMs": 62500,
+      "width": 1920,
+      "height": 1080,
+      "rotationDegrees": 0,
+      "hasAudio": true,
+      "canLosslessEdit": true,
+      "canReplaceOriginal": true,
+      "mediaUrl": "/_minifile_stream_/media/k9L3mN7pQ1rS5tU9vW3xY7zA1bC5dE9fG3hI7jK1lM5nO9pQ3rS7tU1vW5xY",
+      "keyframesMs": [0, 2000, 4000, 6000]
+    },
+    "videoRemuxPlan": {
+      "valid": true,
+      "actualStartMs": 2000,
+      "actualEndMs": 60000,
+      "keyframesAligned": true
+    },
+    "peerInfo": {
+      "id": "peer-pixel-9",
+      "name": "Pixel 9 Pro",
+      "host": "192.168.1.42",
+      "port": 8080,
+      "source": "LAN",
+      "platform": "android",
+      "readOnly": false,
+      "isHotspotSubnet": false,
+      "bleDirectOnly": false
+    },
+    "serverState": {
+      "httpRunning": true,
+      "httpStarting": false,
+      "httpUrls": ["http://192.168.1.15:8080"],
+      "httpBoundPort": 8080,
+      "httpUploads": 3,
+      "httpDownloads": 12,
+      "ftpRunning": true,
+      "ftpStarting": false,
+      "ftpUrls": ["ftp://192.168.1.15:2121"],
+      "ftpClients": 1,
+      "activeInterfaceBadge": "Wi-Fi"
+    },
+    "qrMatrix": {
+      "size": 21,
+      "bitsBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "hotspotState": {
+      "status": "ACTIVE",
+      "ssid": "AndroidShare_4210",
+      "hasPassword": true,
+      "hostIp": "192.168.49.1",
+      "httpPort": 8080,
+      "wifiQrMatrix": {
+        "size": 21,
+        "bitsBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "filesQrMatrix": {
+        "size": 21,
+        "bitsBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "browserUrl": "http://192.168.49.1:8080",
+      "filesOnlyQr": false,
+      "bridgeActive": false,
+      "hasSavedHotspotPassword": false,
+      "joinedPeers": [
+        {
+          "id": "peer-iphone-16",
+          "name": "iPhone 16",
+          "host": "192.168.49.2",
+          "port": 8080,
+          "source": "HOTSPOT",
+          "platform": "ios",
+          "readOnly": false,
+          "isHotspotSubnet": true,
+          "bleDirectOnly": false
+        }
+      ]
+    },
+    "incomingConsent": {
+      "requestId": "consent-01",
+      "channel": "LAN",
+      "peerName": "iPhone 16",
+      "platform": "ios",
+      "fileCount": 3,
+      "totalBytes": 15728640,
+      "expiresInSeconds": 45
+    },
+    "bleLinkUi": {
+      "peerName": "Pixel 9 Pro",
+      "phase": "TRANSFERRING",
+      "qrMatrix": {
+        "size": 21,
+        "bitsBase64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "progressFraction": 0.42,
+      "canCancel": true,
+      "canDismiss": false
+    },
+    "hotspotJoinState": {
+      "status": "CONNECTED",
+      "role": "QR_JOIN",
+      "ssid": "AndroidShare_4210",
+      "hasPassword": true,
+      "peer": {
+        "id": "peer-pixel-9",
+        "name": "Pixel 9 Pro",
+        "host": "192.168.49.1",
+        "port": 8080,
+        "source": "HOTSPOT",
+        "platform": "android",
+        "readOnly": false,
+        "isHotspotSubnet": true,
+        "bleDirectOnly": false
+      },
+      "message": "Connected to Pixel 9 Pro hotspot.",
+      "canFallbackWifi": true
+    },
+    "activityLogRow": {
+      "id": "log-01",
+      "timestampMs": 1775044900000,
+      "formattedTime": "12:01:40",
+      "protocol": "HTTP",
+      "clientIp": "192.168.1.42",
+      "summary": "GET /Download/report.pdf (200)"
+    },
+    "transferSnapshot": {
+      "discoverable": true,
+      "bleAvailability": "READY",
+      "peers": [
+        {
+          "id": "peer-pixel-9",
+          "name": "Pixel 9 Pro",
+          "host": "192.168.1.42",
+          "port": 8080,
+          "source": "LAN",
+          "platform": "android",
+          "readOnly": false,
+          "isHotspotSubnet": false,
+          "bleDirectOnly": false
+        }
+      ],
+      "isScanning": false,
+      "server": {
+        "httpRunning": true,
+        "httpStarting": false,
+        "httpUrls": ["http://192.168.1.15:8080"],
+        "httpBoundPort": 8080,
+        "httpUploads": 3,
+        "httpDownloads": 12,
+        "ftpRunning": true,
+        "ftpStarting": false,
+        "ftpUrls": ["ftp://192.168.1.15:2121"],
+        "ftpClients": 1,
+        "activeInterfaceBadge": "Wi-Fi"
+      },
+      "hotspot": {
+        "status": "IDLE",
+        "hasPassword": false,
+        "joinedPeers": []
+      },
+      "activityLog": [
+        {
+          "id": "log-01",
+          "timestampMs": 1775044900000,
+          "formattedTime": "12:01:40",
+          "protocol": "HTTP",
+          "clientIp": "192.168.1.42",
+          "summary": "GET /Download/report.pdf (200)"
+        }
+      ],
+      "pendingConsent": null,
+      "bleLinkUi": null,
+      "joinState": null
+    },
+    "apkUpdateStates": [
+      {
+        "phase": "IDLE"
+      },
+      {
+        "phase": "CHECKING"
+      },
+      {
+        "phase": "UP_TO_DATE",
+        "checkedAtMs": 1775044800000
+      },
+      {
+        "phase": "AVAILABLE",
+        "tagName": "v2.0.1",
+        "releaseName": "MiniFile v2.0.1",
+        "body": "Bug fixes and performance improvements.",
+        "assetName": "minifile-v2.0.1.apk",
+        "assetSizeBytes": 14680064,
+        "releasePageUrl": "https://github.com/codescv/minifile/releases/tag/v2.0.1"
+      },
+      {
+        "phase": "DOWNLOADING",
+        "tagName": "v2.0.1",
+        "downloadedBytes": 7340032,
+        "totalBytes": 14680064,
+        "speedBytesPerSec": 2097152
+      },
+      {
+        "phase": "VERIFYING",
+        "tagName": "v2.0.1"
+      },
+      {
+        "phase": "READY",
+        "tagName": "v2.0.1"
+      },
+      {
+        "phase": "ERROR",
+        "code": "NETWORK_ERROR",
+        "message": "Unable to reach GitHub releases.",
+        "releasePageUrl": "https://github.com/codescv/minifile/releases"
+      }
+    ],
+    "platformCapabilitiesAndroid": {
+      "platform": "android",
+      "appVersion": "2.0.0",
+      "buildNumber": 20000,
+      "hasAllFilesAccessFlow": true,
+      "hasSafVolumeMount": true,
+      "hasIosExternalFolderMount": false,
+      "hasPhotoKitLibrary": false,
+      "hasMediaStoreGallery": true,
+      "hasNomediaTools": true,
+      "hasAndroidApkUpdater": true,
+      "hasPassiveWebOta": true,
+      "hasNativeFeedbackSheet": false,
+      "hasAndroidAccountGDrive": true,
+      "hasIosPersonalHotspotSetup": false,
+      "hasAndroidLohsHotspot": true,
+      "hasHttpPinAuth": false,
+      "hasPdfTextSearch": false,
+      "hasNativePdfQuickLook": false,
+      "hasLivePhotoVideoOption": false,
+      "hasDynamicColor": true,
+      "useNativeVideoPlayer": false,
+      "signingSha1": "F5:D0:CC:CF:DA:49:44:0B:BB:54:22:CB:88:0F:C8:C6:81:66:A6:54",
+      "packageName": "com.minifile.explorer"
+    },
+    "platformCapabilitiesIos": {
+      "platform": "ios",
+      "appVersion": "2.0.0",
+      "buildNumber": 20000,
+      "hasAllFilesAccessFlow": false,
+      "hasSafVolumeMount": false,
+      "hasIosExternalFolderMount": true,
+      "hasPhotoKitLibrary": true,
+      "hasMediaStoreGallery": false,
+      "hasNomediaTools": false,
+      "hasAndroidApkUpdater": false,
+      "hasPassiveWebOta": true,
+      "hasNativeFeedbackSheet": true,
+      "hasAndroidAccountGDrive": false,
+      "hasIosPersonalHotspotSetup": true,
+      "hasAndroidLohsHotspot": false,
+      "hasHttpPinAuth": true,
+      "hasPdfTextSearch": true,
+      "hasNativePdfQuickLook": true,
+      "hasLivePhotoVideoOption": true,
+      "hasDynamicColor": false,
+      "useNativeVideoPlayer": false,
+      "packageName": "com.minifile.explorer"
+    },
+    "dynamicPaletteTokensDark": {
+      "bg": "#1E1F24",
+      "surface": "#1E1F24",
+      "surfaceDim": "#16181D",
+      "surfaceBright": "#383B43",
+      "surfaceLowest": "#181A1F",
+      "surfaceLow": "#26282F",
+      "surfaceContainer": "#2B2E36",
+      "surfaceHigh": "#32353E",
+      "surfaceHighest": "#3B3E48",
+      "surfaceVariant": "#44464F",
+      "onSurface": "#E3E2E9",
+      "onSurfaceVariant": "#C5C6D0",
+      "outline": "#8E9099",
+      "outlineVariant": "#44464F",
+      "primary": "#B0C6FF",
+      "onPrimary": "#002D6F",
+      "primaryContainer": "#0A43A5",
+      "onPrimaryContainer": "#D9E2FF",
+      "secondary": "#C0C6DC",
+      "onSecondary": "#2A3042",
+      "secondaryContainer": "#404659",
+      "onSecondaryContainer": "#DCE2F9",
+      "tertiary": "#E0BBDD",
+      "onTertiary": "#412742",
+      "tertiaryContainer": "#593D59",
+      "onTertiaryContainer": "#FDD7FA",
+      "error": "#FFB4AB",
+      "onError": "#690005",
+      "errorContainer": "#93000A",
+      "onErrorContainer": "#FFDAD6"
+    },
+    "dynamicPaletteTokensLight": {
+      "bg": "#FAF9FD",
+      "surface": "#FAF9FD",
+      "surfaceDim": "#DAD9DE",
+      "surfaceBright": "#FAF9FD",
+      "surfaceLowest": "#FFFFFF",
+      "surfaceLow": "#F4F3F7",
+      "surfaceContainer": "#EEEEF3",
+      "surfaceHigh": "#E8E7EC",
+      "surfaceHighest": "#E2E2E7",
+      "surfaceVariant": "#E1E2EC",
+      "onSurface": "#1A1B20",
+      "onSurfaceVariant": "#44464F",
+      "outline": "#757780",
+      "outlineVariant": "#C5C6D0",
+      "primary": "#2B5BBF",
+      "onPrimary": "#FFFFFF",
+      "primaryContainer": "#D9E2FF",
+      "onPrimaryContainer": "#001945",
+      "secondary": "#575E71",
+      "onSecondary": "#FFFFFF",
+      "secondaryContainer": "#DCE2F9",
+      "onSecondaryContainer": "#141B2C",
+      "tertiary": "#725572",
+      "onTertiary": "#FFFFFF",
+      "tertiaryContainer": "#FDD7FA",
+      "onTertiaryContainer": "#2A122C",
+      "error": "#BA1A1A",
+      "onError": "#FFFFFF",
+      "errorContainer": "#FFDAD6",
+      "onErrorContainer": "#410002"
+    },
+    "dynamicPaletteResponse": {
+      "supported": true,
+      "dark": {
+        "bg": "#1E1F24",
+        "surface": "#1E1F24",
+        "surfaceDim": "#16181D",
+        "surfaceBright": "#383B43",
+        "surfaceLowest": "#181A1F",
+        "surfaceLow": "#26282F",
+        "surfaceContainer": "#2B2E36",
+        "surfaceHigh": "#32353E",
+        "surfaceHighest": "#3B3E48",
+        "surfaceVariant": "#44464F",
+        "onSurface": "#E3E2E9",
+        "onSurfaceVariant": "#C5C6D0",
+        "outline": "#8E9099",
+        "outlineVariant": "#44464F",
+        "primary": "#B0C6FF",
+        "onPrimary": "#002D6F",
+        "primaryContainer": "#0A43A5",
+        "onPrimaryContainer": "#D9E2FF",
+        "secondary": "#C0C6DC",
+        "onSecondary": "#2A3042",
+        "secondaryContainer": "#404659",
+        "onSecondaryContainer": "#DCE2F9",
+        "tertiary": "#E0BBDD",
+        "onTertiary": "#412742",
+        "tertiaryContainer": "#593D59",
+        "onTertiaryContainer": "#FDD7FA",
+        "error": "#FFB4AB",
+        "onError": "#690005",
+        "errorContainer": "#93000A",
+        "onErrorContainer": "#FFDAD6"
+      },
+      "light": {
+        "bg": "#FAF9FD",
+        "surface": "#FAF9FD",
+        "surfaceDim": "#DAD9DE",
+        "surfaceBright": "#FAF9FD",
+        "surfaceLowest": "#FFFFFF",
+        "surfaceLow": "#F4F3F7",
+        "surfaceContainer": "#EEEEF3",
+        "surfaceHigh": "#E8E7EC",
+        "surfaceHighest": "#E2E2E7",
+        "surfaceVariant": "#E1E2EC",
+        "onSurface": "#1A1B20",
+        "onSurfaceVariant": "#44464F",
+        "outline": "#757780",
+        "outlineVariant": "#C5C6D0",
+        "primary": "#2B5BBF",
+        "onPrimary": "#FFFFFF",
+        "primaryContainer": "#D9E2FF",
+        "onPrimaryContainer": "#001945",
+        "secondary": "#575E71",
+        "onSecondary": "#FFFFFF",
+        "secondaryContainer": "#DCE2F9",
+        "onSecondaryContainer": "#141B2C",
+        "tertiary": "#725572",
+        "onTertiary": "#FFFFFF",
+        "tertiaryContainer": "#FDD7FA",
+        "onTertiaryContainer": "#2A122C",
+        "error": "#BA1A1A",
+        "onError": "#FFFFFF",
+        "errorContainer": "#FFDAD6",
+        "onErrorContainer": "#410002"
+      }
+    },
+    "unifiedSettings": {
+      "appLanguage": "system",
+      "resolvedLanguage": "en",
+      "themeMode": "DARK",
+      "dynamicColor": true,
+      "showHidden": false,
+      "viewMode": "LIST",
+      "sort": {
+        "by": "NAME",
+        "ascending": true,
+        "foldersFirst": true
+      },
+      "showThumbnails": true,
+      "confirmOverwrite": true,
+      "openTextInBuiltInEditor": true,
+      "editorFontSp": 14,
+      "editorWrap": true,
+      "editorLineNumbers": true,
+      "rememberLastFolder": true,
+      "lastFolder": "file:///storage/emulated/0/Download",
+      "onboardingDone": true,
+      "favoritePickerSortByRecency": true,
+      "httpPort": 8080,
+      "httpRoot": null,
+      "httpReadOnly": false,
+      "hasHttpPin": false,
+      "ftpPort": 2121,
+      "ftpRoot": null,
+      "ftpAnonymous": true,
+      "ftpUsername": "minifile",
+      "hasFtpPassword": false,
+      "ftpReadOnly": false,
+      "ftpPasvStart": 50000,
+      "ftpPasvEnd": 50100,
+      "ftpIdleTimeoutSec": 300,
+      "ftpKeepScreenOn": true,
+      "peerDeviceId": "dev-0123456789abcdef",
+      "peerDeviceName": "Pixel 9 Pro",
+      "peerDiscoverable": true,
+      "peerConflictPolicy": "RENAME",
+      "peerConfirmReceive": true,
+      "galleryAutoOpenMediaFolders": true,
+      "galleryShowRecentOnHome": true,
+      "galleryGroupBy": "DAY",
+      "galleryGridDensity": "MEDIUM",
+      "galleryVideoSort": "RECENT",
+      "galleryExportFormat": "ORIGINAL",
+      "galleryRemoveLocationOnExport": false,
+      "galleryIncludeLivePhotoVideo": true,
+      "galleryOnlinePlaceNames": false,
+      "diagnosticLoggingEnabled": false,
+      "agentFeedbackEmail": "",
+      "updateAutoCheck": true,
+      "updateIncludePre": false
+    },
+    "persistedNavState": {
+      "tab": "BROWSE",
+      "dir": "file:///storage/emulated/0/DCIM/Camera",
+      "rootVolumeName": "Internal Storage",
+      "rootVolumeBase": "file:///storage/emulated/0",
+      "lens": "GALLERY",
+      "galleryScopeJson": "{\"kind\":\"FOLDER\",\"dir\":\"file:///storage/emulated/0/DCIM/Camera\"}"
+    },
+    "otaStatus": {
+      "bundledVersion": "2.0.0",
+      "activeWebVersion": "2.0.0",
+      "pendingWebVersion": null,
+      "nativeBridgeVersion": 1,
+      "state": "bundled",
+      "lastError": null
+    }
+  },
+  "events": {
+    "vfs": {
+      "volumesChanged": {
+        "volumes": [
+          {
+            "id": "primary",
+            "name": "Internal Storage",
+            "kind": "PRIMARY",
+            "rootPath": "file:///storage/emulated/0",
+            "totalBytes": 256000000000,
+            "freeBytes": 94120000000,
+            "isMounted": true,
+            "needsGrant": false
+          }
+        ]
+      },
+      "directoryInvalidated": {
+        "dirPath": "file:///storage/emulated/0/Download"
+      },
+      "searchHits": {
+        "requestId": "req-search-01",
+        "hits": [
+          {
+            "relativePath": "2026/budget.xlsx",
+            "node": {
+              "path": "file:///storage/emulated/0/Documents/2026/budget.xlsx",
+              "name": "budget.xlsx",
+              "isDirectory": false,
+              "size": 65536,
+              "lastModifiedMs": 1775044800000,
+              "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "isHidden": false,
+              "canRead": true,
+              "canWrite": true,
+              "isSymlink": false,
+              "childCount": -1,
+              "hasNomedia": false
+            }
+          }
+        ]
+      },
+      "searchDone": {
+        "requestId": "req-search-01",
+        "totalHits": 1,
+        "cancelled": false
+      },
+      "operationProgress": {
+        "active": [
+          {
+            "id": "op-copy-01",
+            "kind": "COPY",
+            "title": "Copying 4 items",
+            "currentItem": "video.mp4",
+            "processedItems": 2,
+            "totalItems": 4,
+            "processedBytes": 52428800,
+            "totalBytes": 104857600,
+            "bytesPerSecond": 26214400,
+            "finished": false,
+            "cancelled": false,
+            "unsafeSkipped": 0
+          }
+        ]
+      },
+      "operationCompleted": {
+        "id": "op-copy-01",
+        "kind": "COPY",
+        "message": "Copied 4 items to Download",
+        "destinationToOpen": "file:///storage/emulated/0/Download",
+        "openLabel": "Open",
+        "canRetry": false
+      },
+      "conflictPrompt": {
+        "conflictId": "conflict-01",
+        "source": {
+          "path": "file:///storage/emulated/0/DCIM/a.jpg",
+          "name": "a.jpg",
+          "isDirectory": false,
+          "size": 1024,
+          "lastModifiedMs": 1775044800000,
+          "mimeType": "image/jpeg",
+          "isHidden": false,
+          "canRead": true,
+          "canWrite": true,
+          "isSymlink": false,
+          "childCount": -1,
+          "hasNomedia": false
+        },
+        "existing": {
+          "path": "file:///storage/emulated/0/Download/a.jpg",
+          "name": "a.jpg",
+          "isDirectory": false,
+          "size": 2048,
+          "lastModifiedMs": 1775040000000,
+          "mimeType": "image/jpeg",
+          "isHidden": false,
+          "canRead": true,
+          "canWrite": true,
+          "isSymlink": false,
+          "childCount": -1,
+          "hasNomedia": false
+        }
+      },
+      "folderStatsProgress": {
+        "requestId": "req-stats-01",
+        "totalBytes": 10485760,
+        "fileCount": 42,
+        "dirCount": 5,
+        "done": true
+      },
+      "checksumProgress": {
+        "requestId": "req-hash-01",
+        "processedBytes": 5242880,
+        "totalBytes": 10485760
+      },
+      "nomediaScanProgress": {
+        "requestId": "req-nomedia-01",
+        "scannedDirs": 128,
+        "foundCount": 3
+      },
+      "gdriveSignInState": {
+        "state": {
+          "phase": "VERIFYING"
+        }
+      },
+      "icloudSignInState": {
+        "state": {
+          "phase": "SIGNING_IN"
+        }
+      },
+      "incomingShareUpdated": {
+        "share": {
+          "sessionId": "share-sess-01",
+          "items": [
+            {
+              "id": "share-item-1",
+              "name": "notes.txt",
+              "editedName": "notes.txt",
+              "size": 1024,
+              "isDirectory": false,
+              "mimeType": "text/plain"
+            }
+          ],
+          "skippedUnsafeCount": 0,
+          "defaultDestinationPath": "file:///storage/emulated/0/Download",
+          "defaultDestinationLabel": "Download",
+          "quickDestinations": []
+        }
+      },
+      "incomingShareSaveProgress": {
+        "sessionId": "share-sess-01",
+        "currentItem": "notes.txt",
+        "processedItems": 1,
+        "totalItems": 1,
+        "processedBytes": 1024,
+        "totalBytes": 1024
+      }
+    },
+    "gallery": {
+      "gallerySnapshotUpdated": {
+        "requestId": "req-gal-01",
+        "snapshotId": "gal-snap-0001",
+        "stage": "FULL",
+        "totalCount": 1,
+        "photoCount": 1,
+        "videoCount": 0,
+        "sections": [
+          {
+            "id": "day-2026-04-01",
+            "title": "Apr 1, 2026",
+            "startIndex": 0,
+            "count": 1
+          }
+        ],
+        "directSubfolders": [],
+        "nonMediaDirectCount": 0,
+        "hiddenByNomedia": false,
+        "truncatedByBudget": false,
+        "isRefreshingGeo": false,
+        "initialItems": [
+          {
+            "mediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+            "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+            "name": "IMG_20260401_120000.jpg",
+            "kind": "IMAGE",
+            "mime": "image/jpeg",
+            "sizeBytes": 4821904,
+            "bestDateMs": 1775044800000,
+            "modifiedMs": 1775044800000,
+            "width": 4032,
+            "height": 3024,
+            "orientation": 0,
+            "durationMs": 0,
+            "flags": {
+              "livePhoto": false,
+              "hdr": false,
+              "slowMo": false,
+              "edited": false,
+              "favorite": false,
+              "hiddenByNomedia": false
+            },
+            "canWrite": true
+          }
+        ]
+      },
+      "recentMediaUpdated": {
+        "items": [
+          {
+            "mediaId": "q3N9mK2vL8pR4wX7zB1cD5fG8hJ0kM3nP6qS9tV2wY5aC8eH1jL4nQ7sU0xZ",
+            "path": "file:///storage/emulated/0/DCIM/Camera/IMG_20260401_120000.jpg",
+            "name": "IMG_20260401_120000.jpg",
+            "kind": "IMAGE",
+            "mime": "image/jpeg",
+            "sizeBytes": 4821904,
+            "bestDateMs": 1775044800000,
+            "modifiedMs": 1775044800000,
+            "width": 4032,
+            "height": 3024,
+            "orientation": 0,
+            "durationMs": 0,
+            "flags": {
+              "livePhoto": false,
+              "hdr": false,
+              "slowMo": false,
+              "edited": false,
+              "favorite": false,
+              "hiddenByNomedia": false
+            },
+            "canWrite": true
+          }
+        ]
+      },
+      "geoRefreshDone": {
+        "snapshotId": "gal-snap-0001"
+      },
+      "mediaExportProgress": {
+        "requestId": "req-export-01",
+        "processedItems": 2,
+        "totalItems": 5,
+        "currentItem": "IMG_20260401_120000.jpg"
+      },
+      "photosImportProgress": {
+        "requestId": "req-import-01",
+        "processedItems": 3,
+        "totalItems": 3
+      }
+    },
+    "transfer": {
+      "peersChanged": {
+        "peers": [
+          {
+            "id": "peer-pixel-9",
+            "name": "Pixel 9 Pro",
+            "host": "192.168.1.42",
+            "port": 8080,
+            "source": "LAN",
+            "platform": "android",
+            "readOnly": false,
+            "isHotspotSubnet": false,
+            "bleDirectOnly": false
+          }
+        ],
+        "isScanning": false
+      },
+      "serverStateChanged": {
+        "server": {
+          "httpRunning": true,
+          "httpStarting": false,
+          "httpUrls": ["http://192.168.1.15:8080"],
+          "httpBoundPort": 8080,
+          "httpUploads": 0,
+          "httpDownloads": 1,
+          "ftpRunning": false,
+          "ftpStarting": false,
+          "ftpUrls": [],
+          "ftpClients": 0,
+          "activeInterfaceBadge": "Wi-Fi"
+        }
+      },
+      "activityLogUpdated": {
+        "rows": [
+          {
+            "id": "log-01",
+            "timestampMs": 1775044900000,
+            "formattedTime": "12:01:40",
+            "protocol": "HTTP",
+            "clientIp": "192.168.1.42",
+            "summary": "GET / (200)"
+          }
+        ]
+      },
+      "hotspotStateChanged": {
+        "hotspot": {
+          "status": "ACTIVE",
+          "ssid": "AndroidShare_4210",
+          "hasPassword": true,
+          "hostIp": "192.168.49.1",
+          "httpPort": 8080,
+          "joinedPeers": []
+        }
+      },
+      "pendingConsentChanged": {
+        "consent": {
+          "requestId": "consent-01",
+          "channel": "BLE",
+          "peerName": "iPhone 16",
+          "platform": "ios",
+          "fileCount": 1,
+          "totalBytes": 4096,
+          "expiresInSeconds": 30
+        }
+      },
+      "bleLinkUiChanged": {
+        "linkUi": {
+          "peerName": "Pixel 9 Pro",
+          "phase": "CONNECTING",
+          "progressFraction": 0.2,
+          "canCancel": true,
+          "canDismiss": false
+        }
+      },
+      "joinStateChanged": {
+        "joinState": {
+          "status": "FINDING",
+          "role": "QR_JOIN",
+          "ssid": "AndroidShare_4210",
+          "hasPassword": true,
+          "message": "Searching for hotspot peer...",
+          "canFallbackWifi": true
+        }
+      },
+      "bleAvailabilityChanged": {
+        "availability": "READY"
+      },
+      "deepLinkTransferTab": {
+        "qrHandled": true,
+        "message": "Joining hotspot from QR link"
+      }
+    },
+    "system": {
+      "settingsChanged": {
+        "settings": {
+          "appLanguage": "en",
+          "resolvedLanguage": "en",
+          "themeMode": "DARK",
+          "dynamicColor": true,
+          "showHidden": false,
+          "viewMode": "LIST",
+          "sort": {
+            "by": "NAME",
+            "ascending": true,
+            "foldersFirst": true
+          },
+          "showThumbnails": true,
+          "confirmOverwrite": true,
+          "openTextInBuiltInEditor": true,
+          "editorFontSp": 14,
+          "editorWrap": true,
+          "editorLineNumbers": true,
+          "rememberLastFolder": true,
+          "lastFolder": null,
+          "onboardingDone": true,
+          "favoritePickerSortByRecency": true,
+          "httpPort": 8080,
+          "httpRoot": null,
+          "httpReadOnly": false,
+          "hasHttpPin": false,
+          "ftpPort": 2121,
+          "ftpRoot": null,
+          "ftpAnonymous": true,
+          "ftpUsername": "minifile",
+          "hasFtpPassword": false,
+          "ftpReadOnly": false,
+          "ftpPasvStart": 50000,
+          "ftpPasvEnd": 50100,
+          "ftpIdleTimeoutSec": 300,
+          "ftpKeepScreenOn": true,
+          "peerDeviceId": "dev-0123456789abcdef",
+          "peerDeviceName": "Pixel 9 Pro",
+          "peerDiscoverable": true,
+          "peerConflictPolicy": "RENAME",
+          "peerConfirmReceive": true,
+          "galleryAutoOpenMediaFolders": true,
+          "galleryShowRecentOnHome": true,
+          "galleryGroupBy": "DAY",
+          "galleryGridDensity": "MEDIUM",
+          "galleryVideoSort": "RECENT",
+          "galleryExportFormat": "ORIGINAL",
+          "galleryRemoveLocationOnExport": false,
+          "galleryIncludeLivePhotoVideo": true,
+          "galleryOnlinePlaceNames": false,
+          "diagnosticLoggingEnabled": false,
+          "agentFeedbackEmail": "",
+          "updateAutoCheck": true,
+          "updateIncludePre": false
+        }
+      },
+      "dynamicPaletteChanged": {
+        "supported": false
+      },
+      "storagePermissionChanged": {
+        "hasAllFilesAccess": true,
+        "hasMediaLocation": true
+      },
+      "diagnosticStatsChanged": {
+        "enabled": true,
+        "totalBytes": 32768
+      },
+      "apkUpdateStateChanged": {
+        "state": {
+          "phase": "UP_TO_DATE",
+          "checkedAtMs": 1775044800000
+        }
+      },
+      "silentApkUpdateAvailable": {
+        "tagName": "v2.0.1"
+      },
+      "openTabIntent": {
+        "openTab": "TRANSFER"
+      },
+      "toastMessage": {
+        "message": "Saved to Download",
+        "actionLabel": "Open",
+        "actionPath": "file:///storage/emulated/0/Download"
+      }
+    }
+  }
+}

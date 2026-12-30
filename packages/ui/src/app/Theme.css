@@ -1,0 +1,20 @@
+:root {
+  --mf-bg: #1e1f24;
+  --mf-surface: #1e1f24;
+  --mf-surface-low: #26282f;
+  --mf-surface-container: #2b2e36;
+  --mf-surface-high: #32353e;
+  --mf-on-surface: #e3e2e9;
+  --mf-primary: #b0c6ff;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--mf-bg);
+  color: var(--mf-on-surface);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Roboto', sans-serif;
+}
