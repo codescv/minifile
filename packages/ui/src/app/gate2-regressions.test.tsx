@@ -160,7 +160,9 @@ describe('Gate 2 Round 1 regression suite', () => {
     fireEvent.click(screen.getByText('Replace original'));
     await waitFor(() => expect(savedRecipes.length).toBe(2));
     expect(savedRecipes[1]!.rotateDegrees).toBe(90);
-    expect(savedRecipes[1]!.crop?.h).toBeCloseTo(0.75, 2);
+    // 16:9 crop (w=1, h=0.75) rotated 90 deg CW becomes (w=0.75, h=1) in rotated display space
+    expect(savedRecipes[1]!.crop?.w).toBeCloseTo(0.75, 2);
+    expect(savedRecipes[1]!.crop?.h).toBeCloseTo(1, 2);
   });
 
   it('P0-4: Video Editor renders <video controls> preview and interactive cut-middle sliders', async () => {
@@ -428,5 +430,141 @@ describe('Gate 2 Round 1 regression suite', () => {
     await waitFor(() => expect(screen.queryByTestId('new-folder-dialog')).toBeNull());
     // Must STILL be in Documents!
     expect(screen.getByTestId('file-row-notes.md')).toBeTruthy();
+  });
+
+  it('Round 2 P0-1 & P1-5: iOS ph: Share/Copy passes ph: directly; Android Cut skips prepareMediaForExport', async () => {
+    // 1) iOS: Share and Copy on `ph:` PhotoKit items pass `ph:` straight through without pre-export
+    const iosPlatform = createMockPlatform({ platform: 'ios' });
+    await iosPlatform.system.updateSettings({ patch: { galleryRemoveLocationOnExport: true } });
+    const iosPrepSpy = vi.spyOn(iosPlatform.gallery, 'prepareMediaForExport');
+    const iosShareSpy = vi.spyOn(iosPlatform.vfs, 'shareItems');
+    const iosTransferSpy = vi.spyOn(iosPlatform.vfs, 'transfer');
+
+    render(<MiniFileApp platform={iosPlatform} />);
+    await waitFor(() => expect(screen.getByTestId('recent-media-strip')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('recent-media-strip').querySelector('button')!);
+    await waitFor(() => expect(screen.getByTestId('gallery-select-btn')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('gallery-select-btn'));
+    await waitFor(() => expect(screen.getByTestId('selection-bottom-bar')).toBeTruthy());
+    fireEvent.click(screen.getByText('Share'));
+
+    await waitFor(() => expect(iosShareSpy).toHaveBeenCalledTimes(1));
+    expect(iosPrepSpy).not.toHaveBeenCalled();
+    expect(iosShareSpy.mock.calls[0]![0].paths[0]).toMatch(/^ph:/);
+
+    // Copy from iOS Gallery puts raw `ph:` on clipboard and pastes via native transfer
+    fireEvent.click(screen.getByText('Copy'));
+    expect(iosPrepSpy).not.toHaveBeenCalled();
+    act(() => {
+      window.__minifileHandleBack?.(); // exit gallery back to Home
+    });
+    await waitFor(() => expect(screen.getByTestId('volume-row-ios-local')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('volume-row-ios-local'));
+    await waitFor(() => expect(screen.getByTestId('clipboard-bar')).toBeTruthy());
+    fireEvent.click(screen.getByText('Paste here'));
+    await waitFor(() => expect(iosTransferSpy).toHaveBeenCalledTimes(1));
+    expect(iosTransferSpy.mock.calls[0]![0].items[0]).toMatch(/^ph:/);
+    cleanup();
+
+    // 2) Android: Cut with Remove Location enabled MUST NOT call prepareMediaForExport
+    const androidPlatform = createMockPlatform({ platform: 'android' });
+    await androidPlatform.system.updateSettings({
+      patch: { galleryRemoveLocationOnExport: true, galleryExportFormat: 'MOST_COMPATIBLE' },
+    });
+    const androidPrepSpy = vi.spyOn(androidPlatform.gallery, 'prepareMediaForExport');
+    const androidTransferSpy = vi.spyOn(androidPlatform.vfs, 'transfer');
+
+    render(<MiniFileApp platform={androidPlatform} />);
+    await waitFor(() => expect(screen.getByTestId('recent-media-strip')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('recent-media-strip').querySelector('button')!);
+    await waitFor(() => expect(screen.getByTestId('gallery-select-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('gallery-select-btn'));
+    await waitFor(() => expect(screen.getByTestId('selection-bottom-bar')).toBeTruthy());
+    fireEvent.click(screen.getByText('Cut'));
+    expect(androidPrepSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      window.__minifileHandleBack?.();
+    });
+    await waitFor(() => expect(screen.getByTestId('volume-row-primary')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('volume-row-primary'));
+    await waitFor(() => expect(screen.getByTestId('clipboard-bar')).toBeTruthy());
+    fireEvent.click(screen.getByText('Paste here'));
+    await waitFor(() => expect(androidTransferSpy).toHaveBeenCalledTimes(1));
+    expect(androidTransferSpy.mock.calls[0]![0].mode).toBe('MOVE');
+    expect(androidTransferSpy.mock.calls[0]![0].items[0]).not.toContain('.export_scratch');
+  });
+
+  it('Round 2 P0-2, P1-4, P2-A, P2-B, P2-E: iOS ph: video inline/editor, touch double-tap zoom, PCS IDLE guard, MediaGrid long-press dedup', async () => {
+    const base = createMockPlatform({ platform: 'ios' });
+    const platform: MiniFilePlatform = { ...base, isNative: true };
+    const streamSpy = vi.spyOn(platform.vfs, 'createStreamUrl');
+    const probeVidSpy = vi.spyOn(platform.gallery, 'probeVideoEdit');
+    const probeImgSpy = vi.spyOn(platform.gallery, 'probeImageEdit');
+
+    render(<MiniFileApp platform={platform} />);
+    await waitFor(() => expect(screen.getByTestId('recent-media-strip')).toBeTruthy());
+    // Tile 2 is `ph:asset-3` (VID_20260401_093000.mp4)
+    const tiles = screen.getByTestId('recent-media-strip').querySelectorAll('button.mf-recent-tile');
+    fireEvent.click(tiles[2]!);
+
+    // P0-2 & P2-E: Shows human filename (NOT raw `ph:asset-3`) and plays <video> with /media/ URL
+    await waitFor(() => expect(screen.getByTestId('media-viewer-video')).toBeTruthy());
+    expect(screen.getByTestId('media-viewer-title').textContent).toContain('VID_20260401_093000.mp4');
+    expect(screen.getByTestId('media-viewer-title').textContent).not.toContain('asset-3');
+    expect(screen.getByTestId('media-viewer-video').getAttribute('src')).toContain(
+      '/_minifile_stream_/media/',
+    );
+    expect(streamSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'ph:asset-3', kind: 'media' }),
+    );
+
+    // Edit on `ph:` video opens probeVideoEdit (NOT probeImageEdit)
+    fireEvent.click(screen.getByTestId('media-viewer-edit-btn'));
+    await waitFor(() => expect(screen.getByTestId('video-editor-preview')).toBeTruthy());
+    expect(probeVidSpy).toHaveBeenCalledWith({ path: 'ph:asset-3' });
+    expect(probeImgSpy).not.toHaveBeenCalled();
+    act(() => {
+      window.__minifileHandleBack?.(); // back to MediaViewer
+    });
+
+    // P1-4: Switch to photo (idx 0) and verify touch double-tap + synthesized dblclick does NOT cancel zoom
+    await waitFor(() => expect(screen.getByTestId('media-viewer-prev-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('media-viewer-prev-btn'));
+    fireEvent.click(screen.getByTestId('media-viewer-prev-btn'));
+    await waitFor(() => expect(screen.getByTestId('media-viewer-image')).toBeTruthy());
+
+    const stage = screen.getByTestId('media-viewer-stage');
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'touch', clientX: 120, clientY: 200 });
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: 'touch', clientX: 120, clientY: 200 });
+    fireEvent.pointerDown(stage, { pointerId: 2, pointerType: 'touch', clientX: 122, clientY: 202 });
+    fireEvent.pointerUp(stage, { pointerId: 2, pointerType: 'touch', clientX: 122, clientY: 202 });
+    // Browser synthesizes dblclick right after second tap -> must be ignored!
+    fireEvent.doubleClick(stage);
+    expect(stage.getAttribute('data-zoom')).toBe('2.5');
+    act(() => {
+      window.__minifileHandleBack?.(); // close MediaViewer
+    });
+
+    // P2-A: iCloud PCS approval returning IDLE must NOT close dialog or show success
+    vi.spyOn(platform.vfs, 'listDirectory').mockRejectedValueOnce(
+      Object.assign(new Error('PCS required'), {
+        code: 'ICLOUD_PCS_REQUIRED',
+        data: { serverId: 'icloud-1', service: 'drive' },
+      }),
+    );
+    vi.spyOn(platform.vfs, 'icloudApprovePcs').mockResolvedValueOnce({
+      state: { phase: 'IDLE' },
+    });
+    await waitFor(() => expect(screen.getByTestId('server-row-icloud-1')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('server-row-icloud-1'));
+    await waitFor(() => expect(screen.getByTestId('browser-pcs-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('browser-pcs-btn'));
+    await waitFor(() => expect(screen.getByTestId('icloud-approve-pcs-btn')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('icloud-approve-pcs-btn'));
+    // Dialog stays open (not falsely closed as success)
+    await waitFor(() => expect(screen.getByTestId('server-dialog')).toBeTruthy());
+    expect(screen.queryByText('Connection OK')).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import {
   clampCropRect,
   cropRectsEqual,
   displayAspectRatioForImage,
+  displayDimensionsForImage,
   displayNameOfVfsPath,
   dragCropHandle,
   formatDuration,
@@ -53,18 +54,39 @@ const CROP_HANDLES: ReadonlyArray<{ id: Exclude<CropHandle, 'MOVE'>; cls: string
 
 export function MediaEditorScreen({
   path,
+  mediaKind,
+  displayName,
   onClose,
 }: {
   path: VfsPathString;
+  mediaKind?: 'IMAGE' | 'VIDEO';
+  displayName?: string;
   onClose: () => void;
 }) {
   const { platform, registerBackInterceptor, showSnackbar, handleBridgeError, t } = useApp();
-  const isVideo = guessMimeType(displayNameOfVfsPath(path)).startsWith('video/');
+
+  // P0-2: Determine VIDEO vs IMAGE from explicit mediaKind, filename extension, or vfs.stat() MIME for `ph:` assets
+  const initialGuessedKind: 'IMAGE' | 'VIDEO' | null =
+    mediaKind ??
+    (guessMimeType(displayName || displayNameOfVfsPath(path)).startsWith('video/')
+      ? 'VIDEO'
+      : path.startsWith('ph:')
+        ? null
+        : 'IMAGE');
+
+  const [resolvedKind, setResolvedKind] = useState<'IMAGE' | 'VIDEO' | null>(initialGuessedKind);
+  const [resolvedTitle, setResolvedTitle] = useState<string>(
+    displayName || displayNameOfVfsPath(path),
+  );
 
   const [imgProbe, setImgProbe] = useState<ImageEditProbeDto | null>(null);
   const [vidProbe, setVidProbe] = useState<VideoEditProbeDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+
+  // Canvas available viewport measurement so rotated crop stage fits pixel-accurately (P0-3)
+  const canvasBoxRef = useRef<HTMLDivElement>(null);
+  const [canvasBounds, setCanvasBounds] = useState<{ w: number; h: number }>({ w: 350, h: 350 });
 
   // Image edit controls (hydrated from existingRecipe so Replace preserves prior crop/transforms)
   const [rotateDeg, setRotateDeg] = useState(0);
@@ -103,8 +125,67 @@ export function MediaEditorScreen({
   const [remuxPlan, setRemuxPlan] = useState<VideoRemuxPlanDto | null>(null);
 
   useEffect(() => {
+    const measure = () => {
+      const el = canvasBoxRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(120, Math.floor(rect.width - 40));
+      const h = Math.max(120, Math.floor(rect.height - 40));
+      if (w > 120 && h > 120) {
+        setCanvasBounds({ w, h });
+      }
+    };
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && canvasBoxRef.current) {
+      ro = new ResizeObserver(measure);
+      ro.observe(canvasBoxRef.current);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
+  // Resolve `ph:` / unknown media kind via stat() before probing image vs video editor
+  useEffect(() => {
     let active = true;
-    if (isVideo) {
+    const nextGuess: 'IMAGE' | 'VIDEO' | null =
+      mediaKind ??
+      (guessMimeType(displayName || displayNameOfVfsPath(path)).startsWith('video/')
+        ? 'VIDEO'
+        : path.startsWith('ph:')
+          ? null
+          : 'IMAGE');
+    setResolvedKind(nextGuess);
+    setResolvedTitle(displayName || displayNameOfVfsPath(path));
+
+    if (nextGuess === null || (path.startsWith('ph:') && !displayName)) {
+      void platform.vfs
+        .stat({ path })
+        .then(({ node }) => {
+          if (!active) return;
+          if (node?.name && !displayName) setResolvedTitle(node.name);
+          if (nextGuess === null) {
+            setResolvedKind(node?.mimeType.startsWith('video/') ? 'VIDEO' : 'IMAGE');
+          }
+        })
+        .catch(() => {
+          if (active && nextGuess === null) setResolvedKind('IMAGE');
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [path, mediaKind, displayName, platform]);
+
+  const isVideo = resolvedKind === 'VIDEO';
+
+  useEffect(() => {
+    if (resolvedKind === null) return;
+    let active = true;
+    if (resolvedKind === 'VIDEO') {
       void platform.gallery
         .probeVideoEdit({ path })
         .then((p) => {
@@ -146,7 +227,7 @@ export function MediaEditorScreen({
     return () => {
       active = false;
     };
-  }, [path, isVideo, platform, handleBridgeError]);
+  }, [path, resolvedKind, platform, handleBridgeError]);
 
   useEffect(() => {
     if (!isVideo || !vidProbe) return;
@@ -185,6 +266,21 @@ export function MediaEditorScreen({
     ? displayAspectRatioForImage(imgProbe.width, imgProbe.height, rotateDeg)
     : 4 / 3;
   const targetRatio = aspectRatioForPreset(aspect, displayAspect);
+
+  // P0-3: Exact rotated stage sizing so crop overlay [0..1]^2 matches the rotated visual image pixel-for-pixel
+  const rotNorm = ((rotateDeg % 360) + 360) % 360;
+  const axesSwapped = rotNorm === 90 || rotNorm === 270;
+  const rotatedVisDims = imgProbe
+    ? displayDimensionsForImage(imgProbe.width, imgProbe.height, rotateDeg)
+    : { width: 4, height: 3 };
+  const stageScale = Math.min(
+    canvasBounds.w / rotatedVisDims.width,
+    canvasBounds.h / rotatedVisDims.height,
+  );
+  const stageWidthPx = Math.max(48, Math.round(rotatedVisDims.width * stageScale));
+  const stageHeightPx = Math.max(48, Math.round(rotatedVisDims.height * stageScale));
+  const imgLayoutWidthPx = axesSwapped ? stageHeightPx : stageWidthPx;
+  const imgLayoutHeightPx = axesSwapped ? stageWidthPx : stageHeightPx;
 
   const hasChanges = isVideo
     ? Boolean(
@@ -292,10 +388,22 @@ export function MediaEditorScreen({
   const handleRotate = () => {
     const nextRot = (rotateDeg + 90) % 360;
     setRotateDeg(nextRot);
-    if (!isVideo && imgProbe && aspect !== 'FREE') {
+    if (!isVideo && imgProbe) {
       const nextDisplayAspect = displayAspectRatioForImage(imgProbe.width, imgProbe.height, nextRot);
-      const ratio = aspectRatioForPreset(aspect, nextDisplayAspect);
-      setCrop(centeredCropForAspectRatio(ratio, nextDisplayAspect));
+      if (aspect !== 'FREE') {
+        const ratio = aspectRatioForPreset(aspect, nextDisplayAspect);
+        setCrop(centeredCropForAspectRatio(ratio, nextDisplayAspect));
+      } else if (!isFullCropRect(crop)) {
+        // Rotate normalized crop box 90° CW in display space so the same image region stays framed
+        setCrop((c) =>
+          clampCropRect({
+            x: 1 - (c.y + c.h),
+            y: c.x,
+            w: c.h,
+            h: c.w,
+          }),
+        );
+      }
     }
   };
 
@@ -343,7 +451,9 @@ export function MediaEditorScreen({
         <button type="button" className="mf-icon-btn" onClick={requestClose} aria-label={t('close')} style={{ color: '#ffffff' }}>
           <CloseIcon />
         </button>
-        <h1 className="mf-topbar-title">{displayNameOfVfsPath(path)}</h1>
+        <h1 className="mf-topbar-title" data-testid="media-editor-title">
+          {resolvedTitle}
+        </h1>
         <div className="mf-topbar-actions">
           <button
             type="button"
@@ -380,6 +490,7 @@ export function MediaEditorScreen({
 
       {/* Preview Canvas */}
       <div
+        ref={canvasBoxRef}
         className="mf-flex-1"
         style={{
           display: 'flex',
@@ -388,6 +499,7 @@ export function MediaEditorScreen({
           padding: 20,
           position: 'relative',
           overflow: 'hidden',
+          minHeight: 0,
         }}
       >
         {isVideo ? (
@@ -411,20 +523,63 @@ export function MediaEditorScreen({
           )
         ) : (
           imgProbe && (
-            <div ref={stageRef} className="mf-crop-stage" data-testid="photo-crop-stage">
-              <img
-                src={imgProbe.previewUrl}
-                alt={displayNameOfVfsPath(path)}
-                draggable={false}
-                style={{
-                  display: 'block',
-                  maxWidth: '100%',
-                  maxHeight: '50vh',
-                  borderRadius: 6,
-                  transform: `rotate(${rotateDeg}deg) scaleX(${flipH ? -1 : 1})`,
-                  transition: 'transform 160ms ease',
-                }}
-              />
+            <div
+              ref={stageRef}
+              className="mf-crop-stage"
+              data-testid="photo-crop-stage"
+              style={{ width: `${stageWidthPx}px`, height: `${stageHeightPx}px` }}
+            >
+              <div className="mf-crop-clip">
+                <img
+                  data-testid="photo-editor-image"
+                  src={imgProbe.previewUrl}
+                  alt={resolvedTitle}
+                  draggable={false}
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    width: `${imgLayoutWidthPx}px`,
+                    height: `${imgLayoutHeightPx}px`,
+                    objectFit: 'fill',
+                    // Exact CoreCropMath order: rotate CW first, then horizontal flip in display space
+                    transform: `translate(-50%, -50%) scaleX(${flipH ? -1 : 1}) rotate(${rotateDeg}deg)`,
+                  }}
+                />
+                {/* 4 clipped dimming scrim bars outside crop rect */}
+                <div
+                  className="mf-crop-scrim"
+                  style={{ left: 0, top: 0, width: '100%', height: `${crop.y * 100}%` }}
+                />
+                <div
+                  className="mf-crop-scrim"
+                  style={{
+                    left: 0,
+                    top: `${(crop.y + crop.h) * 100}%`,
+                    width: '100%',
+                    height: `${Math.max(0, (1 - crop.y - crop.h) * 100)}%`,
+                  }}
+                />
+                <div
+                  className="mf-crop-scrim"
+                  style={{
+                    left: 0,
+                    top: `${crop.y * 100}%`,
+                    width: `${crop.x * 100}%`,
+                    height: `${crop.h * 100}%`,
+                  }}
+                />
+                <div
+                  className="mf-crop-scrim"
+                  style={{
+                    left: `${(crop.x + crop.w) * 100}%`,
+                    top: `${crop.y * 100}%`,
+                    width: `${Math.max(0, (1 - crop.x - crop.w) * 100)}%`,
+                    height: `${crop.h * 100}%`,
+                  }}
+                />
+              </div>
+
               <div
                 className="mf-crop-box"
                 data-testid="crop-box"
@@ -608,7 +763,12 @@ export function MediaEditorScreen({
               ))}
             </div>
             <div className="mf-flex-row">
-              <button type="button" className="mf-btn mf-btn-tonal mf-btn-sm" onClick={handleRotate}>
+              <button
+                type="button"
+                className="mf-btn mf-btn-tonal mf-btn-sm"
+                data-testid="editor-rotate-btn"
+                onClick={handleRotate}
+              >
                 <RotateIcon size={16} />
                 <span>{t('editor_rotate')}</span>
               </button>

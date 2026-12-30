@@ -303,11 +303,18 @@ function MiniFileShell() {
         <MediaViewerScreen
           paths={nav.overlay.paths}
           initialIndex={nav.overlay.initialIndex}
+          {...(nav.overlay.itemKinds ? { itemKinds: nav.overlay.itemKinds } : {})}
+          {...(nav.overlay.itemNames ? { itemNames: nav.overlay.itemNames } : {})}
           onClose={closeOverlay}
         />
       )}
       {nav.overlay?.kind === 'MEDIA_EDITOR' && (
-        <MediaEditorScreen path={nav.overlay.path} onClose={closeOverlay} />
+        <MediaEditorScreen
+          path={nav.overlay.path}
+          {...(nav.overlay.mediaKind ? { mediaKind: nav.overlay.mediaKind } : {})}
+          {...(nav.overlay.displayName ? { displayName: nav.overlay.displayName } : {})}
+          onClose={closeOverlay}
+        />
       )}
 
       {/* Global Sheets & Dialogs */}

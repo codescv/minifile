@@ -47,10 +47,11 @@ export function MediaGrid({
   const dragStartRef = useRef<number | null>(null);
   const scrubTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // P0-5: Pointer long-press timer for iOS WebKit (which does not emit contextmenu on long press)
+  // P0-5 & P2-B: Pointer long-press timer for iOS WebKit + double-fire guard against trailing contextmenu
   const lpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const lpFiredAtRef = useRef<number>(0);
 
   const clearLongPress = () => {
     if (lpTimerRef.current) {
@@ -161,6 +162,7 @@ export function MediaGrid({
                       lpTimerRef.current = setTimeout(() => {
                         lpTimerRef.current = null;
                         suppressNextClickRef.current = true;
+                        lpFiredAtRef.current = Date.now();
                         dragStartRef.current = globalIdx;
                         onToggleSelect(item.path);
                       }, LONG_PRESS_MS);
@@ -193,6 +195,10 @@ export function MediaGrid({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       clearLongPress();
+                      // P2-B: Prevent trailing contextmenu after long-press timer from deselecting item
+                      if (Date.now() - lpFiredAtRef.current < 800) {
+                        return;
+                      }
                       dragStartRef.current = globalIdx;
                       onToggleSelect(item.path);
                     }}

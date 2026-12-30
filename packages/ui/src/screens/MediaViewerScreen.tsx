@@ -27,10 +27,14 @@ interface LoadedStream {
 export function MediaViewerScreen({
   paths,
   initialIndex,
+  itemKinds,
+  itemNames,
   onClose,
 }: {
   paths: readonly VfsPathString[];
   initialIndex: number;
+  itemKinds?: Readonly<Record<string, 'IMAGE' | 'VIDEO'>>;
+  itemNames?: Readonly<Record<string, string>>;
   onClose: () => void;
 }) {
   const {
@@ -50,6 +54,7 @@ export function MediaViewerScreen({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [loadedStream, setLoadedStream] = useState<LoadedStream | null>(null);
+  const [resolvedNames, setResolvedNames] = useState<Record<string, string>>({});
   const [videoError, setVideoError] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
@@ -63,18 +68,28 @@ export function MediaViewerScreen({
     startPanY: number;
     mode: 'swipe' | 'pan';
   } | null>(null);
-  const lastTapRef = useRef<number>(0);
+  // P1-4: Separate touch/pen double-tap handling from mouse onDoubleClick so touch never self-cancels
+  const lastTouchTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const lastTouchDoubleTapAtRef = useRef<number>(0);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const currentPath = paths[index];
-  const fileName = currentPath ? displayNameOfVfsPath(currentPath) : '';
+  const displayTitle = currentPath
+    ? (itemNames?.[currentPath] ?? resolvedNames[currentPath] ?? displayNameOfVfsPath(currentPath))
+    : '';
+  const knownKind = currentPath ? itemKinds?.[currentPath] : undefined;
   // Match loaded stream strictly to currentPath so Image->Video never reuses an old /image/ stream or mimeType!
   const stream = loadedStream && loadedStream.path === currentPath ? loadedStream.dto : null;
-  const inferredMime = guessMimeType(fileName);
-  const mime = stream?.mimeType ?? inferredMime;
-  const isVideo = mime.startsWith('video/');
-  const isAudio = mime.startsWith('audio/');
-  const requestKind: 'media' | 'image' =
-    inferredMime.startsWith('video/') || inferredMime.startsWith('audio/') ? 'media' : 'image';
+  const inferredMime = guessMimeType(displayTitle);
+  const mime = stream?.mimeType ?? (knownKind === 'VIDEO' ? 'video/mp4' : inferredMime);
+  const isVideo = knownKind === 'VIDEO' || mime.startsWith('video/');
+  const isAudio = !isVideo && mime.startsWith('audio/');
+  const initialRequestKind: 'media' | 'image' =
+    knownKind === 'VIDEO' ||
+    inferredMime.startsWith('video/') ||
+    inferredMime.startsWith('audio/')
+      ? 'media'
+      : 'image';
 
   useEffect(() => {
     syncMediaViewerIndex(index);
@@ -89,21 +104,52 @@ export function MediaViewerScreen({
     setPan({ x: 0, y: 0 });
     setVideoError(false);
 
-    void platform.vfs
-      .createStreamUrl({ path: currentPath, kind: requestKind })
-      .then((res) => {
-        if (active) setLoadedStream({ path: currentPath, dto: res });
-      })
-      .catch((err) => {
+    // P2-E: Resolve human filename for raw `ph:` asset paths when itemNames wasn't supplied
+    if (currentPath.startsWith('ph:') && !itemNames?.[currentPath] && !resolvedNames[currentPath]) {
+      void platform.vfs
+        .stat({ path: currentPath })
+        .then(({ node }) => {
+          if (active && node?.name) {
+            setResolvedNames((prev) => ({ ...prev, [currentPath]: node.name }));
+          }
+        })
+        .catch(() => {});
+    }
+
+    const loadStream = async () => {
+      try {
+        const res = await platform.vfs.createStreamUrl({
+          path: currentPath,
+          kind: initialRequestKind,
+        });
+        if (!active) return;
+        // P0-2: If an extensionless path (e.g. iOS `ph:` asset) returned video/audio MIME when
+        // initially probed as `image`, immediately refetch as `media` so <video> NEVER gets an /image/ URL!
+        if (
+          initialRequestKind === 'image' &&
+          (res.mimeType.startsWith('video/') || res.mimeType.startsWith('audio/'))
+        ) {
+          const mediaRes = await platform.vfs.createStreamUrl({
+            path: currentPath,
+            kind: 'media',
+          });
+          if (active) setLoadedStream({ path: currentPath, dto: mediaRes });
+          return;
+        }
+        setLoadedStream({ path: currentPath, dto: res });
+      } catch (err) {
         if (active) {
           setLoadedStream(null);
           handleBridgeError(err, { pathHint: currentPath });
         }
-      });
+      }
+    };
+
+    void loadStream();
     return () => {
       active = false;
     };
-  }, [currentPath, requestKind, platform, handleBridgeError]);
+  }, [currentPath, initialRequestKind, platform, handleBridgeError, itemNames]);
 
   if (!currentPath) return null;
 
@@ -128,9 +174,9 @@ export function MediaViewerScreen({
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    // Don't hijack button clicks (e.g. Prev/Next or Native Video Player buttons)
     if ((e.target as HTMLElement | null)?.closest('button, video, audio')) return;
 
+    lastPointerTypeRef.current = e.pointerType || 'mouse';
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (!isVideo && !isAudio && pointersRef.current.size === 2) {
@@ -138,18 +184,21 @@ export function MediaViewerScreen({
       const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
       pinchRef.current = { dist: Math.max(1, dist), startZoom: zoom };
       dragRef.current = null;
+      lastTouchTapRef.current = null;
       return;
     }
 
     if (pointersRef.current.size === 1) {
       if (!isVideo && !isAudio && e.pointerType !== 'mouse') {
         const now = Date.now();
-        if (now - lastTapRef.current < 280) {
-          lastTapRef.current = 0;
+        const prev = lastTouchTapRef.current;
+        if (prev && now - prev.time < 300 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 44) {
+          lastTouchTapRef.current = null;
+          lastTouchDoubleTapAtRef.current = now;
           setClampedZoom(zoom > 1 ? 1 : 2.5);
           return;
         }
-        lastTapRef.current = now;
+        lastTouchTapRef.current = { time: now, x: e.clientX, y: e.clientY };
       }
       dragRef.current = {
         pointerId: e.pointerId,
@@ -201,13 +250,15 @@ export function MediaViewerScreen({
     }
   };
 
+  // P0-1: On iOS, pass `ph:` directly to shareItems (native shareItems exports `ph:` with user settings).
+  // On Android (and non-`ph:` local files), export first when Remove Location or Most Compatible is enabled.
   const handleShare = async () => {
     try {
+      const isPhotoKitPath = currentPath.startsWith('ph:');
       const needsExport =
-        settings.galleryRemoveLocationOnExport ||
-        settings.galleryExportFormat === 'MOST_COMPATIBLE' ||
-        (capabilities.hasLivePhotoVideoOption && settings.galleryIncludeLivePhotoVideo) ||
-        currentPath.startsWith('ph:');
+        !isPhotoKitPath &&
+        (settings.galleryRemoveLocationOnExport ||
+          settings.galleryExportFormat === 'MOST_COMPATIBLE');
       let pathsToShare: VfsPathString[] = [currentPath];
       if (needsExport) {
         const exported = await platform.gallery.prepareMediaForExport({
@@ -271,8 +322,8 @@ export function MediaViewerScreen({
         <button type="button" className="mf-icon-btn" onClick={onClose} aria-label={t('back')} style={{ color: '#ffffff' }}>
           <BackIcon />
         </button>
-        <div className="mf-topbar-title">
-          {fileName} ({index + 1}/{paths.length})
+        <div className="mf-topbar-title" data-testid="media-viewer-title">
+          {displayTitle} ({index + 1}/{paths.length})
         </div>
         <div className="mf-topbar-actions">
           {!isVideo && !isAudio && (
@@ -316,6 +367,7 @@ export function MediaViewerScreen({
       <div
         className="mf-flex-1"
         data-testid="media-viewer-stage"
+        data-zoom={String(zoom)}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -330,7 +382,15 @@ export function MediaViewerScreen({
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
         onDoubleClick={() => {
-          if (!isVideo && !isAudio) setClampedZoom(zoom > 1 ? 1 : 2.5);
+          // P1-4: Only run onDoubleClick for mouse; touch/pen double-tap is handled in pointerDown
+          if (
+            !isVideo &&
+            !isAudio &&
+            lastPointerTypeRef.current === 'mouse' &&
+            Date.now() - lastTouchDoubleTapAtRef.current > 600
+          ) {
+            setClampedZoom(zoom > 1 ? 1 : 2.5);
+          }
         }}
       >
         {isVideo ? (
@@ -341,7 +401,7 @@ export function MediaViewerScreen({
               {!platform.isNative && stream.url.startsWith('data:image/') && (
                 <img
                   src={stream.url}
-                  alt={fileName}
+                  alt={displayTitle}
                   style={{ maxWidth: '100%', maxHeight: '55vh', borderRadius: 12 }}
                 />
               )}
@@ -396,7 +456,7 @@ export function MediaViewerScreen({
             <img
               data-testid="media-viewer-image"
               src={stream.url}
-              alt={fileName}
+              alt={displayTitle}
               draggable={false}
               style={{
                 maxWidth: '100%',
@@ -460,7 +520,14 @@ export function MediaViewerScreen({
           className="mf-action-col"
           style={{ color: '#ffffff' }}
           data-testid="media-viewer-edit-btn"
-          onClick={() => openOverlay({ kind: 'MEDIA_EDITOR', path: currentPath })}
+          onClick={() =>
+            openOverlay({
+              kind: 'MEDIA_EDITOR',
+              path: currentPath,
+              mediaKind: isVideo ? 'VIDEO' : 'IMAGE',
+              displayName: displayTitle,
+            })
+          }
         >
           <EditIcon size={19} />
           <span>{t('edit')}</span>

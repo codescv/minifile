@@ -330,3 +330,196 @@ test('Gate 2 P0-6, P0-7, P1-10, P1-12, P1-18, P1-19, P2: PDF lazy/scroll/zoom/hi
   await assertZeroCspViolations(page);
   audit.assertClean();
 });
+
+test('Gate 2 Round 2: iOS ph: Share/Copy, ph: Video Viewer/Editor, Android Cut no-export, Crop after 90°/270° Rotate, Touch Double-Tap & iOS Local-Only Share Root', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const audit = await attachStrictSecurityAudit(page);
+
+  // 1) iOS: ph: Share & Copy direct, ph: Video inline/editor, Local-only Share Root
+  await page.goto('/?platform=ios&theme=dark');
+  await expect(page.getByTestId('storage-home-screen')).toBeVisible();
+
+  // P1-7: iOS Share Root picker ONLY offers local file:// folders (ext: SSD volume MUST NOT appear)
+  await page.getByTestId('nav-tab-transfer').click();
+  await page.getByTestId('share-root-btn').click();
+  await expect(page.getByTestId('share-root-dialog')).toBeVisible();
+  await expect(page.getByTestId('share-root-vol-ios-local')).toBeVisible();
+  await expect(page.getByTestId('share-root-vol-ext-ssd')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByTestId('nav-tab-browse').click();
+
+  // Spy iOS bridge calls
+  await page.evaluate(() => {
+    const plat = window.__minifilePlatform!;
+    const origPrep = plat.gallery.prepareMediaForExport.bind(plat.gallery);
+    const origShare = plat.vfs.shareItems.bind(plat.vfs);
+    const origStream = plat.vfs.createStreamUrl.bind(plat.vfs);
+    const origProbeVid = plat.gallery.probeVideoEdit.bind(plat.gallery);
+    const w = window as unknown as {
+      __iosPrepCount: number;
+      __iosSharedPaths: string[];
+      __iosLastStreamKind: string;
+      __iosProbeVidPaths: string[];
+    };
+    w.__iosPrepCount = 0;
+    w.__iosSharedPaths = [];
+    w.__iosLastStreamKind = '';
+    w.__iosProbeVidPaths = [];
+    plat.gallery.prepareMediaForExport = async (opts) => {
+      w.__iosPrepCount++;
+      return origPrep(opts);
+    };
+    plat.vfs.shareItems = async (opts) => {
+      w.__iosSharedPaths = [...opts.paths];
+      return origShare(opts);
+    };
+    plat.vfs.createStreamUrl = async (opts) => {
+      w.__iosLastStreamKind = opts.kind;
+      return origStream(opts);
+    };
+    plat.gallery.probeVideoEdit = async (opts) => {
+      w.__iosProbeVidPaths.push(opts.path);
+      return origProbeVid(opts);
+    };
+  });
+
+  // P0-1: iOS Photos Gallery Share passes raw `ph:` directly (0 prepareMediaForExport calls)
+  await page.locator('[data-testid="recent-media-strip"] button:has-text("See all")').click();
+  await expect(page.getByTestId('gallery-screen')).toBeVisible();
+  await page.getByTestId('gallery-select-btn').click();
+  await page.getByTestId('selection-bottom-bar').getByRole('button', { name: 'Share', exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { __iosSharedPaths: string[] }).__iosSharedPaths),
+    )
+    .toEqual(['ph:asset-1']);
+  expect(
+    await page.evaluate(() => (window as unknown as { __iosPrepCount: number }).__iosPrepCount),
+  ).toBe(0);
+  await page.evaluate(() => window.__minifileHandleBack?.()); // clear selection
+
+  // P0-2 & P2-E: Tap `ph:` video in iOS Photos -> human filename title, /media/ stream, Video Editor opens
+  const cells = page.locator('[data-testid="media-grid"] button.mf-media-cell');
+  await cells.nth(2).click();
+  await expect(page.getByTestId('media-viewer-screen')).toBeVisible();
+  await expect(page.getByTestId('media-viewer-title')).toContainText('VID_20260401_093000.mp4');
+  await expect(page.getByTestId('media-viewer-title')).not.toContainText('asset-3');
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __iosLastStreamKind: string }).__iosLastStreamKind,
+    ),
+  ).toBe('media');
+
+  await page.getByTestId('media-viewer-edit-btn').click();
+  await expect(page.getByTestId('video-editor-preview')).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __iosProbeVidPaths: string[] }).__iosProbeVidPaths,
+    ),
+  ).toContain('ph:asset-3');
+  await page.evaluate(() => window.__minifileHandleBack?.());
+
+  // P1-4: Touch double-tap zoom on photo does NOT self-cancel on synthesized dblclick
+  await page.getByTestId('media-viewer-prev-btn').click();
+  await page.getByTestId('media-viewer-prev-btn').click();
+  await expect(page.getByTestId('media-viewer-image')).toBeVisible();
+  await page.getByTestId('media-viewer-stage').evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: cx,
+        clientY: cy,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: cx,
+        clientY: cy,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        pointerId: 2,
+        pointerType: 'touch',
+        clientX: cx + 2,
+        clientY: cy + 2,
+      }),
+    );
+    el.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        pointerId: 2,
+        pointerType: 'touch',
+        clientX: cx + 2,
+        clientY: cy + 2,
+      }),
+    );
+    el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: cx, clientY: cy }));
+  });
+  await expect(page.getByTestId('media-viewer-stage')).toHaveAttribute('data-zoom', '2.5');
+
+  // P0-3: Photo Editor crop stage after Rotate 90° and 270° -> crop box strictly inside rotated image AND 1:1 is square!
+  await page.getByTestId('media-viewer-edit-btn').click();
+  await expect(page.getByTestId('crop-box')).toBeVisible();
+
+  // Rotate to 90° -> select 1:1
+  await page.getByTestId('editor-rotate-btn').click();
+  await page.getByTestId('aspect-preset-1:1').click();
+  const checkRotatedSquare = async () => {
+    const imgBox = (await page.getByTestId('photo-editor-image').boundingBox())!;
+    const cropBox = (await page.getByTestId('crop-box').boundingBox())!;
+    // Image is portrait (4:3 rotated 90°/270° => height > width)
+    expect(imgBox.height).toBeGreaterThan(imgBox.width);
+    // Crop box stays strictly inside rotated image (<= 2px rounding tolerance)
+    expect(cropBox.x).toBeGreaterThanOrEqual(imgBox.x - 2);
+    expect(cropBox.y).toBeGreaterThanOrEqual(imgBox.y - 2);
+    expect(cropBox.x + cropBox.width).toBeLessThanOrEqual(imgBox.x + imgBox.width + 2);
+    expect(cropBox.y + cropBox.height).toBeLessThanOrEqual(imgBox.y + imgBox.height + 2);
+    // 1:1 preset is visually square
+    expect(Math.abs(cropBox.width - cropBox.height)).toBeLessThanOrEqual(2);
+  };
+  await checkRotatedSquare();
+
+  // Rotate to 180°, then 270° -> verify 1:1 stays inside rotated image and visually square at 270° too
+  await page.getByTestId('editor-rotate-btn').click();
+  await page.getByTestId('editor-rotate-btn').click();
+  await checkRotatedSquare();
+
+  // 2) Android P1-5: Cut with Remove Location enabled uses original path without calling prepareMediaForExport
+  await page.goto('/?platform=android&theme=dark');
+  await expect(page.getByTestId('storage-home-screen')).toBeVisible();
+  await page.evaluate(async () => {
+    const plat = window.__minifilePlatform!;
+    await plat.system.updateSettings({ patch: { galleryRemoveLocationOnExport: true } });
+    const origPrep = plat.gallery.prepareMediaForExport.bind(plat.gallery);
+    const w = window as unknown as { __androidCutPrepCount: number };
+    w.__androidCutPrepCount = 0;
+    plat.gallery.prepareMediaForExport = async (opts) => {
+      w.__androidCutPrepCount++;
+      return origPrep(opts);
+    };
+  });
+  await page.getByTestId('quick-access-dcim').click();
+  await expect(page.getByTestId('gallery-select-btn')).toBeVisible();
+  await page.getByTestId('gallery-select-btn').click();
+  await page.getByTestId('selection-bottom-bar').getByRole('button', { name: 'Cut', exact: true }).click();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __androidCutPrepCount: number }).__androidCutPrepCount,
+    ),
+  ).toBe(0);
+
+  await assertZeroCspViolations(page);
+  audit.assertClean();
+});
