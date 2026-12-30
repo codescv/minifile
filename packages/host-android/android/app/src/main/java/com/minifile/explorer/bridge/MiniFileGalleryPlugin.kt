@@ -531,9 +531,12 @@ class MiniFileGalleryPlugin : Plugin() {
                 val token = container.streamToken.seal(StreamTokenKind.IMAGE, path.serialize(), stat?.lastModified ?: 0L)
                 val previewUrl = "/_minifile_stream_/image/$token?maxPx=2048"
                 val isHeic = MediaExtensionRegistry.isHeic(info.fileName, info.mime)
+                val swapped = info.exifOrientation in 5..8
+                val displayW = if (swapped) info.height else info.width
+                val displayH = if (swapped) info.width else info.height
                 val ret = JSONObject().apply {
-                    put("width", info.width)
-                    put("height", info.height)
+                    put("width", displayW)
+                    put("height", displayH)
                     put("mime", info.mime)
                     put("isHeic", isHeic)
                     put("isLivePhoto", false)

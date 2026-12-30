@@ -396,7 +396,10 @@ export function MediaViewerScreen({
         {isVideo ? (
           !stream ? (
             <div className="mf-text-muted">{t('refresh')}…</div>
-          ) : capabilities.useNativeVideoPlayer || videoError || !platform.isNative ? (
+          ) : capabilities.useNativeVideoPlayer ||
+            (capabilities.platform === 'android' && stream.sizeBytes > 2_147_483_647) ||
+            videoError ||
+            !platform.isNative ? (
             <div className="mf-flex-col" style={{ alignItems: 'center', textAlign: 'center', maxWidth: 420 }}>
               {!platform.isNative && stream.url.startsWith('data:image/') && (
                 <img

@@ -774,6 +774,7 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       let isLive = asset.mediaSubtypes.contains(.photoLive)
       Task.detached(priority: .userInitiated) {
         let existing = await PhotoEditEngine.loadExistingRecipe(for: asset)
+        let effectivePreviewUrl = existing != nil ? "\(previewUrl)&version=original" : previewUrl
         var res: [String: Any] = [
           "width": asset.pixelWidth,
           "height": asset.pixelHeight,
@@ -781,7 +782,7 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
           "isHeic": true,
           "isLivePhoto": isLive,
           "canReplaceOriginal": true,
-          "previewUrl": previewUrl,
+          "previewUrl": effectivePreviewUrl,
         ]
         if let existing {
           var rec: [String: Any] = [
@@ -808,8 +809,16 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         {
-          width = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
-          height = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+          let rawW = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
+          let rawH = (props[kCGImagePropertyPixelHeight] as? Int) ?? 0
+          let orient = (props[kCGImagePropertyOrientation] as? Int) ?? 1
+          if orient >= 5 && orient <= 8 {
+            width = rawH
+            height = rawW
+          } else {
+            width = rawW
+            height = rawH
+          }
         }
         let ext = VfsPath.fileExtension(vPath)
         return [

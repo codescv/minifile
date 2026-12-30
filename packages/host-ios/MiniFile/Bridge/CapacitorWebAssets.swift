@@ -218,7 +218,7 @@ public enum CapacitorPathGuard {
 public enum CapacitorRoute: Equatable, Sendable {
   case asset(String)
   case streamThumb(token: String, px: Int)
-  case streamImage(token: String, maxPx: Int)
+  case streamImage(token: String, maxPx: Int, useOriginal: Bool = false)
   case streamMedia(token: String, queryStart: Int64?, queryEnd: Int64?)
   case streamPdfPage(sessionId: String, pageIndex: Int, width: Int)
   case streamText(token: String, charset: String?, maxBytes: Int?)
@@ -263,7 +263,8 @@ public enum CapacitorRoute: Equatable, Sendable {
       case "image":
         guard segs.count == 2 else { return .invalid("invalid image route") }
         let maxPx = clamp(Int(query["maxPx"] ?? "") ?? 2048, min: 512, max: 4096)
-        return .streamImage(token: segs[1], maxPx: maxPx)
+        let useOriginal = query["version"] == "original"
+        return .streamImage(token: segs[1], maxPx: maxPx, useOriginal: useOriginal)
 
       case "media":
         guard segs.count == 2 else { return .invalid("invalid media route") }

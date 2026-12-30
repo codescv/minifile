@@ -60,8 +60,10 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
     case .streamThumb(let token, let px):
       serveThumb(urlSchemeTask, url: url, token: token, px: px, isHead: isHead)
 
-    case .streamImage(let token, let maxPx):
-      serveImage(urlSchemeTask, url: url, token: token, maxPx: maxPx, isHead: isHead)
+    case .streamImage(let token, let maxPx, let useOriginal):
+      serveImage(
+        urlSchemeTask, url: url, token: token, maxPx: maxPx, useOriginal: useOriginal,
+        isHead: isHead)
 
     case .streamMedia(let token, let queryStart, let queryEnd):
       serveMedia(
@@ -211,12 +213,16 @@ public final class CapacitorSchemeHandler: NSObject, WKURLSchemeHandler {
   // MARK: - /_minifile_stream_/image/<token>
 
   private func serveImage(
-    _ task: any WKURLSchemeTask, url: URL, token: String, maxPx: Int, isHead: Bool
+    _ task: any WKURLSchemeTask, url: URL, token: String, maxPx: Int, useOriginal: Bool,
+    isHead: Bool
   ) {
     let resolver = streamResolver
     let box = UncheckedBox(task)
     Task.detached(priority: .userInitiated) { [weak self] in
-      guard let result = await resolver.resolveImageData(token: token, maxPx: maxPx) else {
+      guard
+        let result = await resolver.resolveImageData(
+          token: token, maxPx: maxPx, useOriginal: useOriginal)
+      else {
         onMain { [weak self] in self?.respondError(box.value, status: 404, message: "Not Found") }
         return
       }

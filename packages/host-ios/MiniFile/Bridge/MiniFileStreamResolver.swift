@@ -501,7 +501,9 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
 
   // MARK: - Full Screen Images
 
-  public func resolveImageData(token: String, maxPx: Int) async -> (data: Data, mime: String)? {
+  public func resolveImageData(token: String, maxPx: Int, useOriginal: Bool = false) async -> (
+    data: Data, mime: String
+  )? {
     guard let payload = tokens.unseal(token, expectedKind: .image) else { return nil }
     guard let parsed = MiniFileCanonicalPath.parse(payload.p, localRootURL: localDocumentsURL)
     else { return nil }
@@ -511,7 +513,8 @@ public final class MiniFileStreamResolver: @unchecked Sendable {
       let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil)
       guard let asset = fetched.firstObject else { return nil }
       let img = try? await PhotoLibrarySource.shared.loadFullImage(
-        for: asset, maxPixelSize: maxPx, allowNetwork: true, onProgress: { _ in })
+        for: asset, maxPixelSize: maxPx, allowNetwork: true,
+        version: useOriginal ? .original : .current, onProgress: { _ in })
       guard let jpeg = img?.jpegData(compressionQuality: 0.9) else { return nil }
       return (jpeg, "image/jpeg")
 

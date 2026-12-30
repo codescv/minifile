@@ -80,6 +80,7 @@ export function MediaEditorScreen({
   );
 
   const [imgProbe, setImgProbe] = useState<ImageEditProbeDto | null>(null);
+  const [loadedPreviewDims, setLoadedPreviewDims] = useState<{ w: number; h: number } | null>(null);
   const [vidProbe, setVidProbe] = useState<VideoEditProbeDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -200,6 +201,7 @@ export function MediaEditorScreen({
           if (active) handleBridgeError(err, { pathHint: path });
         });
     } else {
+      setLoadedPreviewDims(null);
       void platform.gallery
         .probeImageEdit({ path })
         .then((p) => {
@@ -262,8 +264,12 @@ export function MediaEditorScreen({
     platform,
   ]);
 
+  // P0-1: Prefer the loaded preview image's oriented naturalWidth/naturalHeight so EXIF-rotated
+  // portrait photos and edited PhotoKit items never stretch or compute wrong crop ratios.
+  const baseImgW = loadedPreviewDims?.w ?? imgProbe?.width ?? 4;
+  const baseImgH = loadedPreviewDims?.h ?? imgProbe?.height ?? 3;
   const displayAspect = imgProbe
-    ? displayAspectRatioForImage(imgProbe.width, imgProbe.height, rotateDeg)
+    ? displayAspectRatioForImage(baseImgW, baseImgH, rotateDeg)
     : 4 / 3;
   const targetRatio = aspectRatioForPreset(aspect, displayAspect);
 
@@ -271,7 +277,7 @@ export function MediaEditorScreen({
   const rotNorm = ((rotateDeg % 360) + 360) % 360;
   const axesSwapped = rotNorm === 90 || rotNorm === 270;
   const rotatedVisDims = imgProbe
-    ? displayDimensionsForImage(imgProbe.width, imgProbe.height, rotateDeg)
+    ? displayDimensionsForImage(baseImgW, baseImgH, rotateDeg)
     : { width: 4, height: 3 };
   const stageScale = Math.min(
     canvasBounds.w / rotatedVisDims.width,
@@ -389,19 +395,26 @@ export function MediaEditorScreen({
     const nextRot = (rotateDeg + 90) % 360;
     setRotateDeg(nextRot);
     if (!isVideo && imgProbe) {
-      const nextDisplayAspect = displayAspectRatioForImage(imgProbe.width, imgProbe.height, nextRot);
+      const nextDisplayAspect = displayAspectRatioForImage(baseImgW, baseImgH, nextRot);
       if (aspect !== 'FREE') {
         const ratio = aspectRatioForPreset(aspect, nextDisplayAspect);
         setCrop(centeredCropForAspectRatio(ratio, nextDisplayAspect));
       } else if (!isFullCropRect(crop)) {
-        // Rotate normalized crop box 90° CW in display space so the same image region stays framed
+        // Rotate normalized crop box to follow display transform: CW normally, CCW when horizontally flipped
         setCrop((c) =>
-          clampCropRect({
-            x: 1 - (c.y + c.h),
-            y: c.x,
-            w: c.h,
-            h: c.w,
-          }),
+          flipH
+            ? clampCropRect({
+                x: c.y,
+                y: 1 - (c.x + c.w),
+                w: c.h,
+                h: c.w,
+              })
+            : clampCropRect({
+                x: 1 - (c.y + c.h),
+                y: c.x,
+                w: c.h,
+                h: c.w,
+              }),
         );
       }
     }
@@ -535,6 +548,15 @@ export function MediaEditorScreen({
                   src={imgProbe.previewUrl}
                   alt={resolvedTitle}
                   draggable={false}
+                  onLoad={(e) => {
+                    const nw = e.currentTarget.naturalWidth;
+                    const nh = e.currentTarget.naturalHeight;
+                    if (nw > 0 && nh > 0) {
+                      setLoadedPreviewDims((prev) =>
+                        prev && prev.w === nw && prev.h === nh ? prev : { w: nw, h: nh },
+                      );
+                    }
+                  }}
                   style={{
                     position: 'absolute',
                     left: '50%',

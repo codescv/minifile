@@ -520,6 +520,45 @@ test('Gate 2 Round 2: iOS ph: Share/Copy, ph: Video Viewer/Editor, Android Cut n
     ),
   ).toBe(0);
 
+  // 3) Round 3 P0-1: EXIF Orientation=6 portrait preview (300x400 natural) with raw 4:3 probe dims (4000x3000)
+  //    MUST size the stage from naturalWidth/naturalHeight (portrait, unstretched) and save a true 1:1 square
+  await page.goto('/?platform=android&theme=dark');
+  await expect(page.getByTestId('storage-home-screen')).toBeVisible();
+  await page.evaluate(() => {
+    const plat = window.__minifilePlatform!;
+    const portraitSvg =
+      'data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400" viewBox="0 0 300 400"><rect width="300" height="400" fill="#2b5bbf"/></svg>',
+      );
+    const origProbe = plat.gallery.probeImageEdit.bind(plat.gallery);
+    plat.gallery.probeImageEdit = async (opts) => {
+      const base = await origProbe(opts);
+      return { ...base, width: 4000, height: 3000, previewUrl: portraitSvg };
+    };
+  });
+  await page.getByTestId('quick-access-dcim').click();
+  await expect(page.getByTestId('media-grid')).toBeVisible();
+  await page.locator('[data-testid="media-grid"] button.mf-media-cell').first().click();
+  await expect(page.getByTestId('media-viewer-screen')).toBeVisible();
+  await page.getByTestId('media-viewer-edit-btn').click();
+  await expect(page.getByTestId('photo-editor-image')).toBeVisible();
+  // Wait for image onLoad to size stage to portrait (height > width)
+  await expect
+    .poll(async () => {
+      const box = await page.getByTestId('photo-crop-stage').boundingBox();
+      return box ? box.height > box.width : false;
+    })
+    .toBe(true);
+  await page.getByTestId('aspect-preset-1:1').click();
+  const rectAttr = await page.getByTestId('crop-box').getAttribute('data-crop-rect');
+  // For 3:4 portrait, centered 1:1 is full width (1.0) and 0.75 height centered at y=0.125
+  expect(rectAttr).toBe('0.0000,0.1250,1.0000,0.7500');
+  const stageBox = (await page.getByTestId('photo-crop-stage').boundingBox())!;
+  const cropBoxPortrait = (await page.getByTestId('crop-box').boundingBox())!;
+  expect(stageBox.height).toBeGreaterThan(stageBox.width);
+  expect(Math.abs(cropBoxPortrait.width - cropBoxPortrait.height)).toBeLessThanOrEqual(2);
+
   await assertZeroCspViolations(page);
   audit.assertClean();
 });

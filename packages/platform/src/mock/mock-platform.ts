@@ -183,24 +183,30 @@ export function buildMockMediaSvgDataUri(
   seed: string,
   _label: string,
   kind: 'IMAGE' | 'VIDEO' = 'IMAGE',
+  width = 320,
+  height = 320,
 ): string {
+  const w = Math.max(64, Math.round(width));
+  const h = Math.max(64, Math.round(height));
   const palette = MOCK_PALETTES[hashIndex(seed, MOCK_PALETTES.length)]!;
-  const sunX = 85 + hashIndex(`${seed}:x`, 150);
-  const sunY = 64 + hashIndex(`${seed}:y`, 64);
+  const sunX = Math.round((85 + hashIndex(`${seed}:x`, 150)) * (w / 320));
+  const sunY = Math.round((64 + hashIndex(`${seed}:y`, 64)) * (h / 320));
+  const cx = Math.round(w / 2);
+  const cy = Math.round(h / 2);
   const playOverlay =
     kind === 'VIDEO'
-      ? `<circle cx="160" cy="150" r="30" fill="rgba(18,20,25,0.68)"/><polygon points="151,135 178,150 151,165" fill="#ffffff"/>`
+      ? `<circle cx="${cx}" cy="${cy}" r="30" fill="rgba(18,20,25,0.68)"/><polygon points="${cx - 9},${cy - 15} ${cx + 18},${cy} ${cx - 9},${cy + 15}" fill="#ffffff"/>`
       : '';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
   <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
     <stop offset="0%" stop-color="${palette[0]}"/>
     <stop offset="55%" stop-color="${palette[1]}"/>
     <stop offset="100%" stop-color="${palette[2]}"/>
   </linearGradient></defs>
-  <rect width="320" height="320" fill="url(#g)"/>
+  <rect width="${w}" height="${h}" fill="url(#g)"/>
   <circle cx="${sunX}" cy="${sunY}" r="34" fill="rgba(255,255,255,0.24)"/>
-  <path d="M0 245 L78 158 L155 224 L232 142 L320 232 L320 320 L0 320 Z" fill="rgba(15,18,24,0.34)"/>
-  <path d="M0 278 L112 204 L214 264 L286 198 L320 246 L320 320 L0 320 Z" fill="rgba(15,18,24,0.48)"/>
+  <path d="M0 ${Math.round(h * 0.77)} L${Math.round(w * 0.24)} ${Math.round(h * 0.49)} L${Math.round(w * 0.48)} ${Math.round(h * 0.7)} L${Math.round(w * 0.73)} ${Math.round(h * 0.44)} L${w} ${Math.round(h * 0.73)} L${w} ${h} L0 ${h} Z" fill="rgba(15,18,24,0.34)"/>
+  <path d="M0 ${Math.round(h * 0.87)} L${Math.round(w * 0.35)} ${Math.round(h * 0.64)} L${Math.round(w * 0.67)} ${Math.round(h * 0.83)} L${Math.round(w * 0.89)} ${Math.round(h * 0.62)} L${w} ${Math.round(h * 0.77)} L${w} ${h} L0 ${h} Z" fill="rgba(15,18,24,0.48)"/>
   ${playOverlay}
 </svg>`;
   return svgToDataUri(svg);
@@ -2279,15 +2285,24 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
       const name = item?.name ?? displayNameOfVfsPath(path);
       const isHeic = name.toLowerCase().endsWith('.heic');
       const existingRecipe = savedImageRecipes.get(path);
+      const w = item?.width ?? 4032;
+      const h = item?.height ?? 3024;
+      const previewScale = 400 / Math.max(w, h, 1);
       return {
-        width: item?.width ?? 4032,
-        height: item?.height ?? 3024,
+        width: w,
+        height: h,
         mime: isHeic ? 'image/heic' : 'image/jpeg',
         isHeic,
         isLivePhoto: Boolean(item?.flags.livePhoto),
         canReplaceOriginal: !isHeic,
         ...(existingRecipe ? { existingRecipe } : {}),
-        previewUrl: buildMockMediaSvgDataUri(path, name, 'IMAGE'),
+        previewUrl: buildMockMediaSvgDataUri(
+          path,
+          name,
+          'IMAGE',
+          Math.max(120, Math.round(w * previewScale)),
+          Math.max(120, Math.round(h * previewScale)),
+        ),
       };
     },
     async saveImageEdit({ path, recipe, replaceOriginal }) {
