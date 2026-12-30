@@ -45,6 +45,7 @@ import com.minifile.explorer.data.AndroidVolumeProvider
 import com.minifile.explorer.data.share.ShareIntentExtractor
 import com.minifile.explorer.data.update.InstallLaunchResult
 import com.minifile.explorer.di.AppContainer
+import com.minifile.explorer.di.DeepLinkTransferEvent
 import com.minifile.explorer.di.PendingTabIntent
 import com.minifile.explorer.di.ToastPayload
 import com.minifile.explorer.ota.VibeOtaWatchdog
@@ -501,6 +502,25 @@ class MainActivity : BridgeActivity() {
                 container.incomingShareCoordinator.handleIncomingShare(applicationContext, rawShare)
             }
             return
+        }
+
+        if (intent.action == Intent.ACTION_VIEW && isFreshLaunch && !launchedFromHistory) {
+            val uri = intent.data
+            if (uri != null && uri.scheme.equals("minifile", ignoreCase = true)) {
+                val rawLink = uri.toString()
+                val kind = container.hotspotJoinOrchestrator.joinFromQr(rawLink)
+                val handled = kind != "INVALID"
+                val pending = PendingTabIntent(openTab = "TRANSFER")
+                container.pendingTabIntent = pending
+                container.openTabEvents.tryEmit(pending)
+                container.deepLinkTransferEvents.tryEmit(
+                    DeepLinkTransferEvent(
+                        qrHandled = handled,
+                        message = if (handled) "Joining transfer link" else "Unrecognized Files transfer link",
+                    ),
+                )
+                return
+            }
         }
 
         if (BuildConfig.DEBUG) {

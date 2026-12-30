@@ -64,6 +64,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,6 +131,7 @@ class MiniFileVfsPlugin : Plugin() {
     }
 
     private val activeRequests = ConcurrentHashMap<String, Job>()
+    private val activeCancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
 
     @Volatile
     private var pendingMountArgs: PendingMountArgs? = null
@@ -170,7 +172,12 @@ class MiniFileVfsPlugin : Plugin() {
 
         pluginScope.launch {
             var lastEmitMs = 0L
-            c.operationRegistry.active.collect { ops ->
+            combine(
+                c.operationRegistry.active,
+                c.operationRegistry.recentFailedRetryable,
+            ) { running, failedRetryable ->
+                running + failedRetryable
+            }.collect { ops ->
                 val now = System.currentTimeMillis()
                 val allTerminal = ops.isEmpty() || ops.all { it.finished || it.cancelled }
                 if (!allTerminal && now - lastEmitMs < EVENT_THROTTLE_MS) return@collect
@@ -249,6 +256,8 @@ class MiniFileVfsPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        activeCancelFlags.values.forEach { it.set(true) }
+        activeCancelFlags.clear()
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
         pluginScope.cancel()
@@ -482,7 +491,7 @@ class MiniFileVfsPlugin : Plugin() {
             call.reject("Invalid path", "INVALID_ARGUMENT")
             return
         }
-        if (isBlockedPrivatePath(path)) {
+        if (isBlockedPrivatePath(path, allowExportScratch = true, blockPrivateAncestors = false)) {
             call.reject("Access denied", "PATH_TRAVERSAL")
             return
         }
@@ -508,7 +517,7 @@ class MiniFileVfsPlugin : Plugin() {
             call.reject("Invalid path", "INVALID_ARGUMENT")
             return
         }
-        if (isBlockedPrivatePath(path)) {
+        if (isBlockedPrivatePath(path, allowExportScratch = false, blockPrivateAncestors = false)) {
             call.reject("Access denied", "PATH_TRAVERSAL")
             return
         }
@@ -790,6 +799,7 @@ class MiniFileVfsPlugin : Plugin() {
     fun cancelRequest(call: PluginCall) {
         val requestId = call.getString("requestId")?.trim().orEmpty()
         if (requestId.isNotEmpty()) {
+            activeCancelFlags.remove(requestId)?.set(true)
             activeRequests.remove(requestId)?.cancel()
         }
         call.resolve()
@@ -865,7 +875,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun transfer(call: PluginCall) {
-        val items = parsePathList(call, "items")
+        val items = parsePathListOrReject(call, "items", allowExportScratch = true) ?: return
         val destDir = parsePathOrReject(call, "destDir") ?: return
         val modeRaw = call.getString("mode")?.uppercase(Locale.ROOT) ?: "COPY"
         val mode = if (modeRaw == "MOVE") TransferMode.MOVE else TransferMode.COPY
@@ -920,7 +930,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun deleteItems(call: PluginCall) {
-        val items = parsePathList(call, "items")
+        val items = parsePathListOrReject(call, "items", allowExportScratch = false) ?: return
         if (items.isEmpty()) {
             call.reject("No items provided", "INVALID_ARGUMENT")
             return
@@ -961,18 +971,19 @@ class MiniFileVfsPlugin : Plugin() {
     @PluginMethod
     fun retryOperation(call: PluginCall) {
         val opId = call.getString("operationId")?.trim().orEmpty()
-        if (opId.isEmpty() || !container.operationRegistry.canRetry(opId)) {
+        if (opId.isEmpty() || !container.operationRegistry.retry(opId)) {
             call.reject("Operation cannot be retried", "NOT_FOUND")
             return
         }
-        container.operationRegistry.retry(opId)
         call.resolve()
     }
 
     @PluginMethod
     fun getActiveOperations(call: PluginCall) {
+        val combined = container.operationRegistry.active.value +
+            container.operationRegistry.recentFailedRetryable.value
         val arr = JSONArray().apply {
-            container.operationRegistry.active.value.forEach { put(BridgeJson.operationProgress(it)) }
+            combined.forEach { put(BridgeJson.operationProgress(it)) }
         }
         call.resolve(BridgeJson.toJSObject(JSONObject().apply { put("operations", arr) }))
     }
@@ -1063,17 +1074,18 @@ class MiniFileVfsPlugin : Plugin() {
             return
         }
         val cancelFlag = AtomicBoolean(false)
+        activeCancelFlags.put(requestId, cancelFlag)?.set(true)
         val job = pluginScope.launch {
             var lastEmit = 0L
             val sink = object : ProgressSink {
-                override fun onProgress(progress: OperationProgress) {
+                override fun onProgress(p: OperationProgress) {
                     val now = System.currentTimeMillis()
-                    if (now - lastEmit < EVENT_THROTTLE_MS && progress.processedBytes < progress.totalBytes) return
+                    if (now - lastEmit < EVENT_THROTTLE_MS && p.processedBytes < p.totalBytes) return
                     lastEmit = now
                     val payload = JSONObject().apply {
                         put("requestId", requestId)
-                        put("processedBytes", progress.processedBytes)
-                        put("totalBytes", progress.totalBytes)
+                        put("processedBytes", p.processedBytes)
+                        put("totalBytes", p.totalBytes)
                     }
                     notifyListeners("checksumProgress", BridgeJson.toJSObject(payload))
                 }
@@ -1092,10 +1104,15 @@ class MiniFileVfsPlugin : Plugin() {
                     rejectMapped(call, e)
                 }
             } finally {
+                activeCancelFlags.remove(requestId, cancelFlag)
                 activeRequests.remove(requestId)
             }
         }
-        job.invokeOnCompletion { if (it is CancellationException) cancelFlag.set(true) }
+        // P1-27: onCancelling = true ensures cancelFlag flips IMMEDIATELY when cancelRequest() fires
+        @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+        job.invokeOnCompletion(onCancelling = true) { cause ->
+            if (cause != null) cancelFlag.set(true)
+        }
         activeRequests.put(requestId, job)?.cancel()
     }
 
@@ -1344,7 +1361,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun compressToZip(call: PluginCall) {
-        val items = parsePathList(call, "items")
+        val items = parsePathListOrReject(call, "items", allowExportScratch = false) ?: return
         val destDir = parsePathOrReject(call, "destDir") ?: return
         val archiveName = call.getString("archiveName")?.trim().orEmpty()
         if (items.isEmpty() || archiveName.isEmpty()) {
@@ -1510,7 +1527,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun createStreamUrl(call: PluginCall) {
-        val path = parsePathOrReject(call, "path") ?: return
+        val path = parsePathOrReject(call, "path", allowExportScratch = true) ?: return
         val kindRaw = call.getString("kind")?.lowercase(Locale.ROOT) ?: "media"
         val kind = when (kindRaw) {
             "image" -> StreamTokenKind.IMAGE
@@ -1564,7 +1581,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun openExternally(call: PluginCall) {
-        val path = parsePathOrReject(call, "path") ?: return
+        val path = parsePathOrReject(call, "path", allowExportScratch = true) ?: return
         val chooser = call.getBoolean("chooser", false) ?: false
         val act = activity
         if (act == null) {
@@ -1593,7 +1610,7 @@ class MiniFileVfsPlugin : Plugin() {
 
     @PluginMethod
     fun shareItems(call: PluginCall) {
-        val paths = parsePathList(call, "paths")
+        val paths = parsePathListOrReject(call, "paths", allowExportScratch = true) ?: return
         if (paths.isEmpty()) {
             call.reject("No paths to share", "INVALID_ARGUMENT")
             return
@@ -2373,39 +2390,59 @@ class MiniFileVfsPlugin : Plugin() {
         )
     }
 
-    private fun parsePathOrReject(call: PluginCall, key: String): VfsPath? {
+    private fun parsePathOrReject(
+        call: PluginCall,
+        key: String,
+        allowExportScratch: Boolean = false,
+        blockPrivateAncestors: Boolean = true,
+    ): VfsPath? {
         val raw = call.getString(key)?.trim().orEmpty()
         val parsed = runCatching { VfsPath.parse(raw) }.getOrNull()
         if (parsed == null) {
             call.reject("Invalid $key", "INVALID_ARGUMENT")
             return null
         }
-        if (isBlockedPrivatePath(parsed)) {
+        if (isBlockedPrivatePath(parsed, allowExportScratch, blockPrivateAncestors)) {
             call.reject("Access denied", "PATH_TRAVERSAL")
             return null
         }
         return parsed
     }
 
-    private fun parsePathList(call: PluginCall, key: String): List<VfsPath> {
+    private fun parsePathListOrReject(
+        call: PluginCall,
+        key: String,
+        allowExportScratch: Boolean = false,
+        blockPrivateAncestors: Boolean = true,
+    ): List<VfsPath>? {
         val arr = call.getArray(key) ?: return emptyList()
         val out = ArrayList<VfsPath>(arr.length())
         for (i in 0 until arr.length()) {
             val raw = arr.optString(i).trim()
             if (raw.isEmpty()) continue
             val parsed = runCatching { VfsPath.parse(raw) }.getOrNull() ?: continue
-            if (!isBlockedPrivatePath(parsed)) out.add(parsed)
+            if (isBlockedPrivatePath(parsed, allowExportScratch, blockPrivateAncestors)) {
+                call.reject("Access denied", "PATH_TRAVERSAL")
+                return null
+            }
+            out.add(parsed)
         }
         return out
     }
 
-    private fun isBlockedPrivatePath(path: VfsPath): Boolean {
+    private fun isBlockedPrivatePath(
+        path: VfsPath,
+        allowExportScratch: Boolean = false,
+        blockPrivateAncestors: Boolean = true,
+    ): Boolean {
         if (path !is VfsPath.Local) return false
         return MiniFileFileAccessGuard.isBlockedPrivateLocalFile(
             target = File(path.normalized),
             appDataDir = runCatching { context.dataDir }.getOrNull(),
             filesDir = runCatching { context.filesDir }.getOrNull(),
             cacheDir = runCatching { context.cacheDir }.getOrNull(),
+            allowExportScratch = allowExportScratch,
+            blockPrivateAncestors = blockPrivateAncestors,
         )
     }
 

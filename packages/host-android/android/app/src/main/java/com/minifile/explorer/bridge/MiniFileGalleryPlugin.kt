@@ -226,7 +226,8 @@ class MiniFileGalleryPlugin : Plugin() {
             try {
                 val destDir = args?.destDir
                 val scratchDirFile = if (destDir == null) {
-                    File(context.cacheDir, "picked_photos_${System.nanoTime()}").apply { mkdirs() }
+                    val exportScratchRoot = File(context.cacheDir, MiniFileFileAccessGuard.EXPORT_SCRATCH_DIR_NAME)
+                    File(exportScratchRoot, "picked_${System.nanoTime()}").apply { mkdirs() }
                 } else {
                     null
                 }
@@ -768,7 +769,7 @@ class MiniFileGalleryPlugin : Plugin() {
     @PluginMethod
     fun prepareMediaForExport(call: PluginCall) {
         val requestId = call.getString("requestId")?.trim().orEmpty()
-        val paths = parsePathList(call, "paths")
+        val paths = parsePathListOrReject(call, "paths", allowExportScratch = true) ?: return
         val formatRaw = call.getString("format")?.uppercase(Locale.ROOT) ?: "ORIGINAL"
         val format = if (formatRaw == "MOST_COMPATIBLE") MediaExportFormat.MOST_COMPATIBLE else MediaExportFormat.ORIGINAL
         val removeLocation = call.getBoolean("removeLocation", false) ?: false
@@ -834,7 +835,7 @@ class MiniFileGalleryPlugin : Plugin() {
     @PluginMethod
     fun saveToPhotosLibrary(call: PluginCall) {
         val requestId = call.getString("requestId")?.trim().orEmpty()
-        val paths = parsePathList(call, "paths")
+        val paths = parsePathListOrReject(call, "paths", allowExportScratch = true) ?: return
         if (paths.isEmpty()) {
             call.resolve(BridgeJson.toJSObject(JSONObject().apply { put("savedCount", 0) }))
             return
@@ -897,7 +898,7 @@ class MiniFileGalleryPlugin : Plugin() {
 
     @PluginMethod
     fun deleteMediaItems(call: PluginCall) {
-        val paths = parsePathList(call, "paths")
+        val paths = parsePathListOrReject(call, "paths", allowExportScratch = false) ?: return
         if (paths.isEmpty()) {
             call.resolve(BridgeJson.toJSObject(JSONObject().apply { put("deletedCount", 0) }))
             return
@@ -1149,25 +1150,38 @@ class MiniFileGalleryPlugin : Plugin() {
         return parsed
     }
 
-    private fun parsePathList(call: PluginCall, key: String): List<VfsPath> {
+    private fun parsePathListOrReject(
+        call: PluginCall,
+        key: String,
+        allowExportScratch: Boolean = false,
+    ): List<VfsPath>? {
         val arr = call.getArray(key) ?: return emptyList()
         val out = ArrayList<VfsPath>(arr.length())
         for (i in 0 until arr.length()) {
             val raw = arr.optString(i).trim()
             if (raw.isEmpty()) continue
             val parsed = runCatching { VfsPath.parse(raw) }.getOrNull() ?: continue
-            if (!isBlockedPrivatePath(parsed)) out.add(parsed)
+            if (isBlockedPrivatePath(parsed, allowExportScratch)) {
+                call.reject("Access denied", "PATH_TRAVERSAL")
+                return null
+            }
+            out.add(parsed)
         }
         return out
     }
 
-    private fun isBlockedPrivatePath(path: VfsPath): Boolean {
+    private fun isBlockedPrivatePath(
+        path: VfsPath,
+        allowExportScratch: Boolean = false,
+    ): Boolean {
         if (path !is VfsPath.Local) return false
         return MiniFileFileAccessGuard.isBlockedPrivateLocalFile(
             target = File(path.normalized),
             appDataDir = runCatching { context.dataDir }.getOrNull(),
             filesDir = runCatching { context.filesDir }.getOrNull(),
             cacheDir = runCatching { context.cacheDir }.getOrNull(),
+            allowExportScratch = allowExportScratch,
+            blockPrivateAncestors = true,
         )
     }
 

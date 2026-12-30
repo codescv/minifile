@@ -465,7 +465,7 @@ class MiniFileStreamHandler(
     ): StreamHttpResponse {
         val candidates = listOfNotNull(
             context.getExternalFilesDir(null)?.let { File(it, PROBE_5G_FILENAME) },
-            File(context.cacheDir, PROBE_5G_FILENAME),
+            File(File(context.cacheDir, MiniFileFileAccessGuard.EXPORT_SCRATCH_DIR_NAME), PROBE_5G_FILENAME),
         )
         val probeFile = candidates.firstOrNull { f ->
             f.exists() && f.isFile && !MiniFileFileAccessGuard.isSymbolicLink(f)
@@ -476,6 +476,8 @@ class MiniFileStreamHandler(
                 appDataDir = context.dataDir,
                 filesDir = context.filesDir,
                 cacheDir = context.cacheDir,
+                allowExportScratch = true,
+                blockPrivateAncestors = true,
             )
         ) {
             return errorResponse(403, "Forbidden", "Forbidden")
@@ -498,6 +500,8 @@ class MiniFileStreamHandler(
             appDataDir = runCatching { context.dataDir }.getOrNull(),
             filesDir = runCatching { context.filesDir }.getOrNull(),
             cacheDir = runCatching { context.cacheDir }.getOrNull(),
+            allowExportScratch = true,
+            blockPrivateAncestors = true,
         )
     }
 

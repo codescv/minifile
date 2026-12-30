@@ -58,13 +58,16 @@ class ImageEditorEngine(
 ) {
     private val appContext = context.applicationContext
     val tempDir: File = File(appContext.cacheDir, "media_edit_tmp").apply { mkdirs() }
+    val exportScratchDir: File = File(appContext.cacheDir, "export_scratch").apply { mkdirs() }
 
     /** Cold-start cleanup of > 24h leftover temp files (spec §4.2 / §7.5). */
     fun cleanupStaleTempFiles(maxAgeMs: Long = 24L * 3600L * 1000L) {
         val cutoff = System.currentTimeMillis() - maxAgeMs
-        tempDir.listFiles()?.forEach { f ->
-            if (f.lastModified() < cutoff) {
-                f.deleteRecursively()
+        for (dir in listOf(tempDir, exportScratchDir)) {
+            dir.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) {
+                    f.deleteRecursively()
+                }
             }
         }
     }
@@ -290,7 +293,7 @@ class ImageEditorEngine(
         if (format == MediaExportFormat.ORIGINAL && !removeLocation) {
             return@withContext paths to emptyList()
         }
-        val sessionDir = File(tempDir, "export_${System.nanoTime()}").apply { mkdirs() }
+        val sessionDir = File(exportScratchDir, "export_${System.nanoTime()}").apply { mkdirs() }
         val resultPaths = ArrayList<VfsPath>(paths.size)
         val createdFiles = ArrayList<File>()
         val usedNames = HashSet<String>()

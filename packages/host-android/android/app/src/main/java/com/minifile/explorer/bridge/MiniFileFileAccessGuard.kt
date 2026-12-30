@@ -24,6 +24,7 @@ object MiniFileFileAccessGuard {
     const val CAPACITOR_FILE_PREFIX = "/_capacitor_file_"
     const val CAPACITOR_CONTENT_PREFIX = "/_capacitor_content_"
     const val VIBE_OTA_DIR_NAME = "vibe_ota"
+    const val EXPORT_SCRATCH_DIR_NAME = "export_scratch"
     private const val NATIVE_BRIDGE_ASSET = "native-bridge.js"
     private const val MAX_SYMLINK_HOPS = 40
 
@@ -110,46 +111,95 @@ object MiniFileFileAccessGuard {
     }
 
     /**
-     * Enforces canonical symlink-resolved private-directory jail for local file streaming.
-     * Unconditionally blocks `filesDir/vibe_ota`, `<dataDir>/shared_prefs`, `cacheDir/updates`,
-     * `filesDir/diag`, `filesDir/gallery`, `<dataDir>/databases`, `code_cache`, `no_backup`,
-     * and any symlink resolving into them.
+     * Returns `true` ONLY when [target] resolves to a strict descendant inside canonical
+     * `<cacheDir>/export_scratch` with no symlink escapes beneath `export_scratch`.
+     */
+    fun isAllowedExportScratchPath(target: File, cacheDir: File?): Boolean {
+        if (cacheDir == null) return false
+        val scratchRoot = File(cacheDir, EXPORT_SCRATCH_DIR_NAME)
+        val canonicalRoot = canonicalizeFile(scratchRoot) ?: return false
+        val canonicalTarget = canonicalizeFile(target) ?: return false
+        if (canonicalTarget.path.equals(canonicalRoot.path, ignoreCase = true)) {
+            return false
+        }
+        if (!isEqualOrDescendant(canonicalTarget, canonicalRoot, caseInsensitive = true)) {
+            return false
+        }
+        return !containsSymlinkBeneath(target, scratchRoot, canonicalRoot)
+    }
+
+    /**
+     * Strict confinement check for `scratchDir` cleanup (P1-23):
+     * permits deleting ONLY a strict descendant directory inside canonical `<cacheDir>/export_scratch`
+     * with no symlinks, preventing arbitrary directory deletion from caller-supplied `scratchDir`.
+     */
+    fun isAllowedScratchCleanupDir(target: File, cacheDir: File?): Boolean =
+        isAllowedExportScratchPath(target, cacheDir)
+
+    /**
+     * Enforces canonical symlink-resolved private-directory jail for local file access & mutations (P1-23).
+     *
+     * Unconditionally blocks:
+     * 1. `appDataDir`, `filesDir`, `cacheDir`, and all private subdirectories (`vibe_ota`, `shared_prefs`,
+     *    `databases`, `code_cache`, `no_backup`, `diag`, `gallery`, `updates`, `diag_export`, `feedback`),
+     *    including any symlink resolving into them (with an explicit opt-in exception ONLY for strict
+     *    descendants of `<cacheDir>/export_scratch` when [allowExportScratch] is `true`).
+     * 2. When [blockPrivateAncestors] is `true` (default): ANY ancestor directory containing private app
+     *    data (e.g., `appDataDir`, `filesDir.parentFile`, `/data/user/0`, `/data/data`, `/data`, `/`) so
+     *    copy/move/zip/delete/send can never exfiltrate or destroy private app directories via a parent path.
      */
     fun isBlockedPrivateLocalFile(
         target: File,
         appDataDir: File?,
         filesDir: File?,
         cacheDir: File?,
+        allowExportScratch: Boolean = false,
+        blockPrivateAncestors: Boolean = true,
     ): Boolean {
         val canonicalTarget = canonicalizeFile(target) ?: return true
-        val blockedRoots = ArrayList<File>(10)
 
+        // Opt-in exception ONLY for verified strict descendants inside <cacheDir>/export_scratch
+        if (allowExportScratch && isAllowedExportScratchPath(target, cacheDir)) {
+            return false
+        }
+
+        val privateRoots = ArrayList<File>(14)
+
+        if (appDataDir != null) {
+            canonicalizeFile(appDataDir)?.let(privateRoots::add)
+            canonicalizeFile(File(appDataDir, "shared_prefs"))?.let(privateRoots::add)
+            canonicalizeFile(File(appDataDir, "databases"))?.let(privateRoots::add)
+            canonicalizeFile(File(appDataDir, "code_cache"))?.let(privateRoots::add)
+            canonicalizeFile(File(appDataDir, "no_backup"))?.let(privateRoots::add)
+            canonicalizeFile(File(appDataDir, "files/$VIBE_OTA_DIR_NAME"))?.let(privateRoots::add)
+        }
         if (filesDir != null) {
-            canonicalizeFile(File(filesDir, VIBE_OTA_DIR_NAME))?.let(blockedRoots::add)
-            canonicalizeFile(File(filesDir, "diag"))?.let(blockedRoots::add)
-            canonicalizeFile(File(filesDir, "gallery"))?.let(blockedRoots::add)
+            canonicalizeFile(filesDir)?.let(privateRoots::add)
+            canonicalizeFile(File(filesDir, VIBE_OTA_DIR_NAME))?.let(privateRoots::add)
+            canonicalizeFile(File(filesDir, "diag"))?.let(privateRoots::add)
+            canonicalizeFile(File(filesDir, "gallery"))?.let(privateRoots::add)
             filesDir.parentFile?.let { parent ->
-                canonicalizeFile(File(parent, "shared_prefs"))?.let(blockedRoots::add)
-                canonicalizeFile(File(parent, "databases"))?.let(blockedRoots::add)
-                canonicalizeFile(File(parent, "code_cache"))?.let(blockedRoots::add)
-                canonicalizeFile(File(parent, "no_backup"))?.let(blockedRoots::add)
+                canonicalizeFile(parent)?.let(privateRoots::add)
+                canonicalizeFile(File(parent, "shared_prefs"))?.let(privateRoots::add)
+                canonicalizeFile(File(parent, "databases"))?.let(privateRoots::add)
+                canonicalizeFile(File(parent, "code_cache"))?.let(privateRoots::add)
+                canonicalizeFile(File(parent, "no_backup"))?.let(privateRoots::add)
             }
         }
-        if (appDataDir != null) {
-            canonicalizeFile(File(appDataDir, "shared_prefs"))?.let(blockedRoots::add)
-            canonicalizeFile(File(appDataDir, "databases"))?.let(blockedRoots::add)
-            canonicalizeFile(File(appDataDir, "code_cache"))?.let(blockedRoots::add)
-            canonicalizeFile(File(appDataDir, "no_backup"))?.let(blockedRoots::add)
-            canonicalizeFile(File(appDataDir, "files/$VIBE_OTA_DIR_NAME"))?.let(blockedRoots::add)
-        }
         if (cacheDir != null) {
-            canonicalizeFile(File(cacheDir, "updates"))?.let(blockedRoots::add)
-            canonicalizeFile(File(cacheDir, "diag_export"))?.let(blockedRoots::add)
-            canonicalizeFile(File(cacheDir, "feedback"))?.let(blockedRoots::add)
+            canonicalizeFile(cacheDir)?.let(privateRoots::add)
+            canonicalizeFile(File(cacheDir, "updates"))?.let(privateRoots::add)
+            canonicalizeFile(File(cacheDir, "diag_export"))?.let(privateRoots::add)
+            canonicalizeFile(File(cacheDir, "feedback"))?.let(privateRoots::add)
         }
 
-        for (blocked in blockedRoots) {
+        for (blocked in privateRoots) {
+            // 1. Target is inside or equal to a private root
             if (isEqualOrDescendant(canonicalTarget, blocked, caseInsensitive = true)) {
+                return true
+            }
+            // 2. Target is an ancestor containing a private root (e.g. /data/user/0, /data, /)
+            if (blockPrivateAncestors && isEqualOrDescendant(blocked, canonicalTarget, caseInsensitive = true)) {
                 return true
             }
         }
