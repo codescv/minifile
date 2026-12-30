@@ -272,6 +272,13 @@ public final class ServicesModel: ObservableObject {
     http?.simulateListenerStateForTesting(state)
   }
 
+  /// Test hook registering a synthetic peer without starting Bonjour/UDP network discovery.
+  public func registerPeerForTesting(_ peer: PeerInfo) {
+    lanPeers.removeAll { $0.id == peer.id }
+    lanPeers.append(peer)
+    recomputeMergedPeers()
+  }
+
   private func wireBleCoordinator() {
     ble.$blePeers
       .receive(on: RunLoop.main)

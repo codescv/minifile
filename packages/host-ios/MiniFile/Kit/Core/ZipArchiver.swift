@@ -527,6 +527,7 @@ public final class ZipArchiveReader: @unchecked Sendable {
   @discardableResult
   public func extractAll(
     to fs: VirtualFileSystem, dir: String, onlyEntries: Set<String>? = nil,
+    overwrite: Bool = true,
     limits: ZipLimits = .default,
     progress: (@Sendable (_ done: Int, _ total: Int, _ name: String) -> Void)? = nil
   ) async throws -> Int {
@@ -584,10 +585,19 @@ public final class ZipArchiveReader: @unchecked Sendable {
       if entry.isDirectory {
         try await ensureDir(target)
       } else {
-        try await ensureDir(VfsPath.parent(target))
+        let parent = VfsPath.parent(target)
+        try await ensureDir(parent)
+        var finalTarget = target
+        if !overwrite, (try? await fs.stat(target)) != nil {
+          let existing = Set(((try? await fs.list(parent)) ?? []).map { $0.name.lowercased() })
+          let unique = VfsPath.uniqueName(VfsPath.name(target), isDirectory: false) {
+            existing.contains($0.lowercased())
+          }
+          finalTarget = VfsPath.join(parent, unique)
+        }
         let stream = try openEntry(entry, limits: limits)
-        try await fs.writeFile(target, from: stream, expectedSize: size, progress: nil)
-        if let m = entry.modified { await fs.setModified(target, date: m) }
+        try await fs.writeFile(finalTarget, from: stream, expectedSize: size, progress: nil)
+        if let m = entry.modified { await fs.setModified(finalTarget, date: m) }
       }
       done += 1
     }
@@ -730,6 +740,8 @@ public enum ZipArchiver {
     to destinationDir: String,
     destinationFS: VirtualFileSystem,
     onlyEntries: Set<String>? = nil,
+    overwrite: Bool = true,
+    limits: ZipLimits = .default,
     progress: (@Sendable (OperationProgress) -> Void)? = nil
   ) async throws -> Int {
     let reader: ZipArchiveReader
@@ -754,7 +766,8 @@ public enum ZipArchiver {
       reader = try ZipArchiveReader(url: temp)
     }
     return try await reader.extractAll(
-      to: destinationFS, dir: destinationDir, onlyEntries: onlyEntries
+      to: destinationFS, dir: destinationDir, onlyEntries: onlyEntries,
+      overwrite: overwrite, limits: limits
     ) { done, total, name in
       progress?(
         OperationProgress(

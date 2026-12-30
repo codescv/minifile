@@ -87,6 +87,7 @@ private final class QuickLookModalPresenter: NSObject, QLPreviewControllerDataSo
 @MainActor
 public final class MiniFileVfsPlugin: CapacitorPlugin {
   private static let maxDirectorySnapshots = 4
+  private static let maxRetainedRetryableOps = 20
   private static let defaultDirectoryLimit = 500
   private static let maxDirectoryLimit = 2000
   private static let defaultMaxInlineTextBytes = 2 * 1024 * 1024
@@ -101,6 +102,8 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
   private var activeRequests: [String: Task<Void, Never>] = [:]
   private var operations: [String: TrackedOperation] = [:]
   private var operationOrder: [String] = []
+  private var recentFailedRetryable: [String: TrackedOperation] = [:]
+  private var retryableOrder: [String] = []
   private var lastOpEmitTime: Date = .distantPast
   private var conflictContinuations:
     [String: CheckedContinuation<(resolution: String, applyToAll: Bool), Never>] = [:]
@@ -217,8 +220,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     case "cancelOperation": handleCancelOperation(call)
     case "retryOperation": handleRetryOperation(call)
     case "getActiveOperations":
-      let list = operationOrder.compactMap { operations[$0]?.toDto() }
-      call.resolve(["operations": list])
+      call.resolve(["operations": currentVisibleOperationsDto()])
 
     // Properties & Checksums
     case "computeFolderStats": handleComputeFolderStats(call)
@@ -302,9 +304,54 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
 
   // MARK: - Path & Backend Helpers
 
+  public nonisolated static func serverId(for error: Error, candidateFsIds: [String]) -> String? {
+    func id(withPrefix prefix: String) -> String? {
+      for fsId in candidateFsIds where fsId.hasPrefix(prefix) {
+        let rest = String(fsId.dropFirst(prefix.count))
+        if !rest.isEmpty { return rest }
+      }
+      return nil
+    }
+    if error is DriveError {
+      return id(withPrefix: "gdrive:") ?? id(withPrefix: "icloud:")
+    }
+    if error is ICloudError {
+      return id(withPrefix: "icloud:") ?? id(withPrefix: "gdrive:")
+    }
+    return id(withPrefix: "gdrive:") ?? id(withPrefix: "icloud:") ?? id(withPrefix: "ftp:")
+  }
+
+  private func runVfsTask(
+    _ call: CapacitorPluginCall,
+    fsIds: [String],
+    priority: TaskPriority = .userInitiated,
+    _ work: @escaping @Sendable () async throws -> [String: Any]
+  ) {
+    Task.detached(priority: priority) {
+      do {
+        let out = try await work()
+        call.resolve(out)
+      } catch {
+        let sid = Self.serverId(for: error, candidateFsIds: fsIds)
+        let mapped = BridgeErrorMapper.map(error, serverId: sid)
+        call.reject(mapped.message, code: mapped.code, data: mapped.data)
+      }
+    }
+  }
+
   private func resolveVfs(_ rawPath: String) throws -> (
     fs: VirtualFileSystem, fsId: String, path: String
   ) {
+    // Reject raw sandbox paths pointing outside allowed roots (e.g., Application Support / Library).
+    if rawPath.hasPrefix("file://") {
+      let rawTail = String(rawPath.dropFirst("file://".count))
+      if rawTail.hasPrefix("/"), FileManager.default.fileExists(atPath: rawTail) {
+        let url = URL(fileURLWithPath: rawTail)
+        if !MiniFileFileAccessGuard.isAllowedLocalFile(url, appModel: appModel) {
+          throw CapacitorPluginError("Access denied for private path", code: "PERMISSION_DENIED")
+        }
+      }
+    }
     guard
       let parsed = MiniFileCanonicalPath.parse(rawPath, localRootURL: appModel.localFS.rootURL),
       case .vfs(let fsId, let vPath) = parsed
@@ -313,6 +360,11 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     }
     guard let fs = appModel.fileSystem(fsId) else {
       throw CapacitorPluginError("Storage backend unavailable: \(fsId)", code: "UNAVAILABLE")
+    }
+    if let localURL = fs.localURL(for: vPath),
+      !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+    {
+      throw CapacitorPluginError("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
     }
     return (fs, fsId, vPath)
   }
@@ -440,7 +492,8 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         return
       }
       let opId = startTrackedOperation(
-        kind: "COPY", title: L10n.tr(.opImporting), totalItems: urls.count
+        kind: "COPY", title: L10n.tr(.opImporting), totalItems: urls.count,
+        candidateFsIds: [dest.fsId]
       ) { [weak self] opId in
         guard let self else { return }
         var imported = 0
@@ -490,7 +543,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     }
     let resolver = streamResolver
     let includeThumbs = appModel.settings.showThumbnails
-    call.runTask {
+    runVfsTask(call, fsIds: [resolved.fsId]) {
       do {
         let node = try await resolved.fs.stat(resolved.path)
         let dto = BridgeJson.vfsNodeDto(
@@ -801,7 +854,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject(error)
       return
     }
-    call.runTask { [weak self] in
+    runVfsTask(call, fsIds: [resolved.fsId]) { [weak self] in
       let created = try await FileOperations.makeFolder(
         fs: resolved.fs, dir: resolved.path, name: name)
       let canonical = MiniFileCanonicalPath.format(fsId: resolved.fsId, path: created)
@@ -820,7 +873,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject(error)
       return
     }
-    call.runTask { [weak self] in
+    runVfsTask(call, fsIds: [resolved.fsId]) { [weak self] in
       let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
       guard VfsPath.isValidName(trimmed) else { throw VfsError.invalidName(name) }
       let target = VfsPath.join(resolved.path, trimmed)
@@ -842,7 +895,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject(error)
       return
     }
-    call.runTask { [weak self] in
+    runVfsTask(call, fsIds: [resolved.fsId]) { [weak self] in
       let renamed = try await FileOperations.rename(
         fs: resolved.fs, path: resolved.path, newName: newName)
       let canonical = MiniFileCanonicalPath.format(fsId: resolved.fsId, path: renamed)
@@ -862,45 +915,104 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       return
     }
     let isMove = (mode == "MOVE")
-    let items: [VfsItem]
     let dest: (fs: VirtualFileSystem, fsId: String, path: String)
-    do {
-      items = try resolveVfsItems(itemPaths)
-      dest = try resolveVfs(destRaw)
-    } catch {
+    do { dest = try resolveVfs(destRaw) } catch {
       call.reject(error)
       return
     }
 
-    let opId = launchTransferOperation(items: items, dest: dest, destRaw: destRaw, isMove: isMove)
+    var vfsItems: [VfsItem] = []
+    var photoIds: [String] = []
+    var sourceFsIds: [String] = []
+    for raw in itemPaths {
+      if let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL),
+        case .photoAsset(let localId) = parsed
+      {
+        photoIds.append(localId)
+      } else {
+        do {
+          let resolved = try resolveVfs(raw)
+          vfsItems.append(VfsItem(fs: resolved.fs, path: resolved.path))
+          sourceFsIds.append(resolved.fsId)
+        } catch {
+          call.reject(error)
+          return
+        }
+      }
+    }
+    guard !vfsItems.isEmpty || !photoIds.isEmpty else {
+      call.reject("No valid items to transfer", code: "INVALID_ARGUMENT")
+      return
+    }
+
+    let opId = launchTransferOperation(
+      items: vfsItems, photoIds: photoIds, sourceFsIds: sourceFsIds,
+      dest: dest, destRaw: destRaw, isMove: isMove)
     call.resolve(["operationId": opId])
   }
 
   private func launchTransferOperation(
     items: [VfsItem],
+    photoIds: [String] = [],
+    sourceFsIds: [String] = [],
     dest: (fs: VirtualFileSystem, fsId: String, path: String),
     destRaw: String,
     isMove: Bool
   ) -> String {
     let confirmOverwrite = appModel.settings.confirmOverwrite
+    let exportOpts = PhotoAssetExporter.Options(
+      format: appModel.settings.galleryExportFormat,
+      removeLocation: appModel.settings.galleryRemoveLocation,
+      includeLivePhotoVideo: appModel.settings.galleryIncludeLivePhotoVideo)
     let kind = isMove ? "MOVE" : "COPY"
     let title = isMove ? L10n.tr(.opMoving) : L10n.tr(.opCopying)
     let verb = isMove ? L10n.tr(.opMovedVerb) : L10n.tr(.opCopiedVerb)
     let resolver = streamResolver
+    let candidateFsIds = sourceFsIds + [dest.fsId]
 
     return startTrackedOperation(
       kind: kind,
       title: title,
-      totalItems: items.count,
+      totalItems: items.count + photoIds.count,
+      candidateFsIds: candidateFsIds,
       retry: { [weak self] in
-        _ = self?.launchTransferOperation(items: items, dest: dest, destRaw: destRaw, isMove: isMove)
+        _ = self?.launchTransferOperation(
+          items: items, photoIds: photoIds, sourceFsIds: sourceFsIds,
+          dest: dest, destRaw: destRaw, isMove: isMove)
       }
     ) { [weak self] opId in
       guard let self else { return }
+      var photoSession: PhotoAssetExporter.ExportSession?
+      defer { photoSession?.cleanup() }
+
+      // P1-9: Materialize `ph:` PhotoKit items via PhotoAssetExporter into outbox scratch before
+      // copying into destination VFS, then clean up scratch in `defer`.
+      var allItems: [(item: VfsItem, move: Bool)] = items.map { ($0, isMove) }
+      if !photoIds.isEmpty {
+        let assets: [PHAsset] = await MainActor.run {
+          photoIds.compactMap { PhotoLibrarySource.shared.asset(forLocalIdentifier: $0) }
+        }
+        guard !assets.isEmpty else {
+          throw MediaSourceError.assetNotFound
+        }
+        let session = try await PhotoAssetExporter.export(assets: assets, options: exportOpts) { p in
+          Task { @MainActor [weak self] in
+            self?.updateOperationProgress(
+              opId: opId, currentItem: p.currentItem, processedItems: p.processedItems,
+              totalItems: max(items.count + assets.count, p.totalItems),
+              processedBytes: 0, totalBytes: 0)
+          }
+        }
+        photoSession = session
+        // PhotoKit exported items are always copied from temporary scratch (never moved out of scratch
+        // as if deleting PhotoKit assets silently).
+        allItems.append(contentsOf: session.items.map { ($0, false) })
+      }
+
       var applyAllPolicy: ConflictPolicy? = nil
       var aggregate = OperationResult()
 
-      for item in items {
+      for (item, shouldMove) in allItems {
         try Task.checkCancellation()
         let srcNode = try await item.fs.stat(item.path)
         let targetName = item.destinationName ?? srcNode.name
@@ -924,14 +1036,14 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         }
 
         let res = try await FileOperations.transfer(
-          [item], to: dest.fs, destDir: dest.path, move: isMove, policy: itemPolicy
+          [item], to: dest.fs, destDir: dest.path, move: shouldMove, policy: itemPolicy
         ) { p in
           Task { @MainActor [weak self] in
             self?.updateOperationProgress(
               opId: opId,
               currentItem: p.currentItem,
               processedItems: aggregate.succeeded + aggregate.skipped + p.processedItems,
-              totalItems: max(items.count, p.totalItems),
+              totalItems: max(allItems.count, p.totalItems),
               processedBytes: aggregate.bytes + p.processedBytes,
               totalBytes: max(aggregate.bytes + p.totalBytes, p.totalBytes))
           }
@@ -1015,9 +1127,30 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject("Export is only supported for Google Workspace documents", code: "UNSUPPORTED_FORMAT")
       return
     }
+    let opId = launchExportOperation(
+      source: source, dest: dest, destRaw: destRaw, driveFS: driveFS, exportFormat: exportFormat)
+    call.resolve(["operationId": opId])
+  }
+
+  private func launchExportOperation(
+    source: (fs: VirtualFileSystem, fsId: String, path: String),
+    dest: (fs: VirtualFileSystem, fsId: String, path: String),
+    destRaw: String,
+    driveFS: GoogleDriveFileSystem,
+    exportFormat: DriveAPI.ExportFormat
+  ) -> String {
     let title = L10n.fmt(.opExportingFmt, exportFormat.label)
-    let opId = startTrackedOperation(kind: "EXPORT", title: title, totalItems: 1) {
-      [weak self] opId in
+    return startTrackedOperation(
+      kind: "EXPORT",
+      title: title,
+      totalItems: 1,
+      candidateFsIds: [source.fsId, dest.fsId],
+      retry: { [weak self] in
+        _ = self?.launchExportOperation(
+          source: source, dest: dest, destRaw: destRaw, driveFS: driveFS,
+          exportFormat: exportFormat)
+      }
+    ) { [weak self] opId in
       guard let self else { return }
       let tempURL = try await driveFS.export(source.path, format: exportFormat)
       defer { try? FileManager.default.removeItem(at: tempURL) }
@@ -1036,7 +1169,6 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         self.notifyListeners("directoryInvalidated", data: ["dirPath": destRaw])
       }
     }
-    call.resolve(["operationId": opId])
   }
 
   private func handleDeleteItems(_ call: CapacitorPluginCall) {
@@ -1044,13 +1176,31 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject("Missing items", code: "INVALID_ARGUMENT")
       return
     }
-    let items: [VfsItem]
-    do { items = try resolveVfsItems(itemPaths) } catch {
+    var items: [VfsItem] = []
+    var fsIds: [String] = []
+    do {
+      for raw in itemPaths {
+        let r = try resolveVfs(raw)
+        items.append(VfsItem(fs: r.fs, path: r.path))
+        fsIds.append(r.fsId)
+      }
+    } catch {
       call.reject(error)
       return
     }
-    let opId = startTrackedOperation(
-      kind: "DELETE", title: L10n.tr(.opDeleting), totalItems: items.count
+    let opId = launchDeleteOperation(items: items, fsIds: fsIds)
+    call.resolve(["operationId": opId])
+  }
+
+  private func launchDeleteOperation(items: [VfsItem], fsIds: [String]) -> String {
+    return startTrackedOperation(
+      kind: "DELETE",
+      title: L10n.tr(.opDeleting),
+      totalItems: items.count,
+      candidateFsIds: fsIds,
+      retry: { [weak self] in
+        _ = self?.launchDeleteOperation(items: items, fsIds: fsIds)
+      }
     ) { [weak self] opId in
       guard let self else { return }
       let res = await FileOperations.delete(items) { p in
@@ -1063,35 +1213,64 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       let summary = AppModel.summary(res, verb: L10n.tr(.opDeletedVerb))
       await MainActor.run {
         self.finishOperation(
-          opId: opId, message: summary, error: res.failures.first, canRetry: false)
+          opId: opId, message: summary, error: res.failures.first, canRetry: !res.failures.isEmpty)
         self.notifyListeners("directoryInvalidated", data: [:])
         Task { await self.appModel.refreshUsage() }
       }
     }
-    call.resolve(["operationId": opId])
   }
 
   private func handleCancelOperation(_ call: CapacitorPluginCall) {
-    if let opId = call.string("operationId"), var op = operations[opId] {
-      op.cancelled = true
-      op.task?.cancel()
-      operations[opId] = op
-      emitOperationProgress(force: true)
+    if let opId = call.string("operationId") {
+      if var op = operations[opId] {
+        op.cancelled = true
+        op.task?.cancel()
+        operations[opId] = op
+        emitOperationProgress(force: true)
+      } else if recentFailedRetryable.removeValue(forKey: opId) != nil {
+        retryableOrder.removeAll { $0 == opId }
+        emitOperationProgress(force: true)
+      }
     }
     call.resolve()
   }
 
   private func handleRetryOperation(_ call: CapacitorPluginCall) {
-    if let opId = call.string("operationId"), let retry = operations[opId]?.retryClosure {
-      retry()
+    guard let opId = call.string("operationId") else {
+      call.reject("Missing operationId", code: "INVALID_ARGUMENT")
+      return
     }
-    call.resolve()
+    if let failed = recentFailedRetryable.removeValue(forKey: opId), let retry = failed.retryClosure
+    {
+      retryableOrder.removeAll { $0 == opId }
+      emitOperationProgress(force: true)
+      retry()
+      call.resolve()
+      return
+    }
+    if let retry = operations[opId]?.retryClosure {
+      retry()
+      call.resolve()
+      return
+    }
+    call.reject("Operation is not retryable or expired", code: "NOT_FOUND")
+  }
+
+  private func retainFailedRetryable(_ op: TrackedOperation) {
+    recentFailedRetryable[op.id] = op
+    retryableOrder.removeAll { $0 == op.id }
+    retryableOrder.append(op.id)
+    while retryableOrder.count > Self.maxRetainedRetryableOps {
+      let evicted = retryableOrder.removeFirst()
+      recentFailedRetryable.removeValue(forKey: evicted)
+    }
   }
 
   private func startTrackedOperation(
     kind: String,
     title: String,
     totalItems: Int,
+    candidateFsIds: [String] = [],
     retry: (@MainActor () -> Void)? = nil,
     body: @escaping @Sendable (String) async throws -> Void
   ) -> String {
@@ -1125,20 +1304,23 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         }
       } catch {
         await MainActor.run { [weak self] in
-          let mapped = BridgeErrorMapper.map(error)
+          let sid = Self.serverId(for: error, candidateFsIds: candidateFsIds)
+          let mapped = BridgeErrorMapper.map(error, serverId: sid)
+          let pcsPair: (String, String)? =
+            mapped.code == "ICLOUD_PCS_REQUIRED"
+            ? (
+              mapped.data?["serverId"] as? String ?? sid ?? "",
+              mapped.data?["service"] as? String ?? "drive"
+            ) : nil
           self?.finishOperation(
             opId: opId, message: mapped.message, error: mapped.message, canRetry: retry != nil,
             reauthGDriveServerId: (mapped.code == "AUTH_REQUIRED"
               && (mapped.data?["kind"] as? String) == "gdrive")
-              ? (mapped.data?["serverId"] as? String) : nil,
+              ? (mapped.data?["serverId"] as? String ?? sid) : nil,
             reauthICloudServerId: (mapped.code == "AUTH_REQUIRED"
               && (mapped.data?["kind"] as? String) == "icloud")
-              ? (mapped.data?["serverId"] as? String) : nil,
-            pcsICloudRequest: mapped.code == "ICLOUD_PCS_REQUIRED"
-              ? (
-                mapped.data?["serverId"] as? String ?? "",
-                mapped.data?["service"] as? String ?? "drive"
-              ) : nil)
+              ? (mapped.data?["serverId"] as? String ?? sid) : nil,
+            pcsICloudRequest: pcsPair)
         }
       }
     }
@@ -1182,7 +1364,15 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     op.finished = true
     op.cancelled = cancelled
     op.errorSummary = error
-    operations[opId] = op
+    op.task = nil
+    operations.removeValue(forKey: opId)
+    operationOrder.removeAll { $0 == opId }
+
+    // P1-20: Retain failed retryable ops in bounded LRU-20 so ActiveOperationsSheet shows Retry
+    // and `retryOperation({ operationId })` works reliably after completion.
+    if canRetry, op.retryClosure != nil {
+      retainFailedRetryable(op)
+    }
     emitOperationProgress(force: true)
 
     var done: [String: Any] = [
@@ -1202,22 +1392,21 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       done["pcsICloudRequest"] = ["serverId": pcs.serverId, "service": pcs.service]
     }
     notifyListeners("operationCompleted", data: done)
+  }
 
-    // Remove completed operation from active list while retaining retry closure briefly if needed.
-    if !canRetry {
-      operations.removeValue(forKey: opId)
-      operationOrder.removeAll { $0 == opId }
+  private func currentVisibleOperationsDto() -> [[String: Any]] {
+    let running = operationOrder.compactMap { operations[$0] }.filter { !$0.finished }.map {
+      $0.toDto()
     }
+    let failedRetryable = retryableOrder.compactMap { recentFailedRetryable[$0]?.toDto() }
+    return running + failedRetryable
   }
 
   private func emitOperationProgress(force: Bool) {
     let now = Date()
     if !force && now.timeIntervalSince(lastOpEmitTime) < 0.1 { return }
     lastOpEmitTime = now
-    let active = operationOrder.compactMap { operations[$0] }.filter { !$0.finished }.map {
-      $0.toDto()
-    }
-    notifyListeners("operationProgress", data: ["active": active])
+    notifyListeners("operationProgress", data: ["active": currentVisibleOperationsDto()])
   }
 
   // MARK: - Properties & Checksums
@@ -1388,7 +1577,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     let maxInline = max(64 * 1024, call.int("maxInlineBytes") ?? Self.defaultMaxInlineTextBytes)
     let resolver = streamResolver
 
-    call.runTask {
+    runVfsTask(call, fsIds: [resolved.fsId]) {
       let node = try await resolved.fs.stat(resolved.path)
       guard !node.isDirectory else { throw VfsError.isADirectory(resolved.path) }
       let sizeBytes = node.size
@@ -1453,7 +1642,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     let eol = EditorLineEnding(rawValue: (call.string("eol") ?? "LF").uppercased()) ?? .lf
     let bom = TextBomKind(rawValue: (call.string("bom") ?? "NONE").uppercased()) ?? .none
 
-    call.runTask { [weak self] in
+    runVfsTask(call, fsIds: [resolved.fsId]) { [weak self] in
       let data = try TextCodec.encode(text: text, charset: charset, eol: eol, bom: bom)
       try await resolved.fs.writeData(resolved.path, data)
       self?.notifyListeners(
@@ -1483,7 +1672,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     let eol = EditorLineEnding(rawValue: (call.string("eol") ?? "LF").uppercased()) ?? .lf
     let bom = TextBomKind(rawValue: (call.string("bom") ?? "NONE").uppercased()) ?? .none
 
-    call.runTask { [weak self] in
+    runVfsTask(call, fsIds: [dest.fsId]) { [weak self] in
       let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
       guard VfsPath.isValidName(trimmed) else { throw VfsError.invalidName(fileName) }
       let target = VfsPath.join(dest.path, trimmed)
@@ -1509,7 +1698,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject(error)
       return
     }
-    call.runTask {
+    runVfsTask(call, fsIds: [resolved.fsId]) {
       let fileURL = try await AppModel.materialize(VfsItem(fs: resolved.fs, path: resolved.path))
       let reader = try ZipArchiveReader(url: fileURL)
       let limits = ZipLimits.default
@@ -1547,17 +1736,42 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       call.reject("Missing items, destDir, or archiveName", code: "INVALID_ARGUMENT")
       return
     }
-    let items: [VfsItem]
+    var items: [VfsItem] = []
+    var fsIds: [String] = []
     let dest: (fs: VirtualFileSystem, fsId: String, path: String)
     do {
-      items = try resolveVfsItems(itemPaths)
+      for raw in itemPaths {
+        let r = try resolveVfs(raw)
+        items.append(VfsItem(fs: r.fs, path: r.path))
+        fsIds.append(r.fsId)
+      }
       dest = try resolveVfs(destRaw)
+      fsIds.append(dest.fsId)
     } catch {
       call.reject(error)
       return
     }
-    let opId = startTrackedOperation(
-      kind: "COMPRESS", title: L10n.tr(.opCompressing), totalItems: items.count
+    let opId = launchCompressOperation(
+      items: items, fsIds: fsIds, dest: dest, destRaw: destRaw, archiveName: archiveName)
+    call.resolve(["operationId": opId])
+  }
+
+  private func launchCompressOperation(
+    items: [VfsItem],
+    fsIds: [String],
+    dest: (fs: VirtualFileSystem, fsId: String, path: String),
+    destRaw: String,
+    archiveName: String
+  ) -> String {
+    return startTrackedOperation(
+      kind: "COMPRESS",
+      title: L10n.tr(.opCompressing),
+      totalItems: items.count,
+      candidateFsIds: fsIds,
+      retry: { [weak self] in
+        _ = self?.launchCompressOperation(
+          items: items, fsIds: fsIds, dest: dest, destRaw: destRaw, archiveName: archiveName)
+      }
     ) { [weak self] opId in
       guard let self else { return }
       let rawName = archiveName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1582,7 +1796,6 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         self.notifyListeners("directoryInvalidated", data: ["dirPath": destRaw])
       }
     }
-    call.resolve(["operationId": opId])
   }
 
   private func handleExtractZip(_ call: CapacitorPluginCall) {
@@ -1601,9 +1814,43 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     }
     let subfolderName = call.string("subfolderName")?.trimmingCharacters(in: .whitespacesAndNewlines)
     let selectedEntries = call.stringArray("selectedEntries").map(Set.init)
+    let overwrite = call.bool("overwrite") ?? true
+    let overrideBombGuard = call.bool("overrideBombGuard") ?? false
 
-    let opId = startTrackedOperation(kind: "EXTRACT", title: L10n.tr(.opExtracting), totalItems: 1)
-    { [weak self] opId in
+    let opId = launchExtractOperation(
+      zip: zip, dest: dest, destRaw: destRaw, subfolderName: subfolderName,
+      selectedEntries: selectedEntries, overwrite: overwrite, overrideBombGuard: overrideBombGuard)
+    call.resolve(["operationId": opId])
+  }
+
+  private func launchExtractOperation(
+    zip: (fs: VirtualFileSystem, fsId: String, path: String),
+    dest: (fs: VirtualFileSystem, fsId: String, path: String),
+    destRaw: String,
+    subfolderName: String?,
+    selectedEntries: Set<String>?,
+    overwrite: Bool,
+    overrideBombGuard: Bool
+  ) -> String {
+    let limits: ZipLimits =
+      overrideBombGuard
+      ? ZipLimits(
+        maxEntryBytes: UInt64.max, maxTotalBytes: UInt64.max,
+        maxEntries: Int.max, maxRatio: UInt64.max)
+      : .default
+
+    return startTrackedOperation(
+      kind: "EXTRACT",
+      title: L10n.tr(.opExtracting),
+      totalItems: 1,
+      candidateFsIds: [zip.fsId, dest.fsId],
+      retry: { [weak self] in
+        _ = self?.launchExtractOperation(
+          zip: zip, dest: dest, destRaw: destRaw, subfolderName: subfolderName,
+          selectedEntries: selectedEntries, overwrite: overwrite,
+          overrideBombGuard: overrideBombGuard)
+      }
+    ) { [weak self] opId in
       guard let self else { return }
       let node = try await zip.fs.stat(zip.path)
       let targetDir: String
@@ -1621,7 +1868,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       }
       let count = try await ZipArchiver.extract(
         from: node, sourceFS: zip.fs, to: targetDir, destinationFS: dest.fs,
-        onlyEntries: selectedEntries
+        onlyEntries: selectedEntries, overwrite: overwrite, limits: limits
       ) { p in
         Task { @MainActor [weak self] in
           self?.updateOperationProgress(
@@ -1638,7 +1885,6 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         self.notifyListeners("directoryInvalidated", data: ["dirPath": destRaw])
       }
     }
-    call.resolve(["operationId": opId])
   }
 
   // MARK: - PDFKit Render Sessions & Native Viewer
@@ -1659,7 +1905,7 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       ?? [:]
     let savedLastPage = lastPageMap[raw]
 
-    call.runTask {
+    runVfsTask(call, fsIds: [resolved.fsId]) {
       let url = try await AppModel.materialize(VfsItem(fs: resolved.fs, path: resolved.path))
       guard let doc = PDFDocument(url: url) else {
         throw CapacitorPluginError("Unable to open PDF", code: "UNSUPPORTED_FORMAT")
@@ -1765,7 +2011,13 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         call.reject("Backend unavailable", code: "UNAVAILABLE")
         return
       }
-      call.runTask {
+      if let localURL = fs.localURL(for: vPath),
+        !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+      {
+        call.reject("Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
+        return
+      }
+      runVfsTask(call, fsIds: [fsId]) {
         let node = try await fs.stat(vPath)
         guard !node.isDirectory else { throw VfsError.isADirectory(vPath) }
         let canonical = MiniFileCanonicalPath.format(fsId: fsId, path: node.path)
@@ -2666,7 +2918,9 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       } catch {
         await MainActor.run {
           self.appModel.handleIncomingShareFailure()
-          call.reject(error)
+          let sid = Self.serverId(for: error, candidateFsIds: [dest.fsId])
+          let mapped = BridgeErrorMapper.map(error, serverId: sid)
+          call.reject(mapped.message, code: mapped.code, data: mapped.data)
         }
       }
     }

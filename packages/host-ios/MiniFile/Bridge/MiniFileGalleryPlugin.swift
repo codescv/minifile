@@ -13,6 +13,18 @@ private struct GallerySnapshot {
   let canWrite: Bool
 }
 
+/// Active PhotoKit scope configuration tracked for live `gallerySnapshotUpdated` emissions (P1-11).
+private struct ActiveGalleryScopeParams {
+  let scopeKind: String
+  let albumId: String?
+  let clusterId: String?
+  let filter: MediaFilter
+  let groupByRaw: String
+  let videoSort: VideoSort
+  let includeHidden: Bool
+  let initialLimit: Int
+}
+
 /// `MiniFileGallery`: PhotoKit library state machine, zero-permission UIKit `PHPicker`, windowed
 /// gallery timelines (`Day/Month/Year/Place/Album`), offline + opt-in Places, CoreImage photo
 /// editor, lossless AVFoundation video editor, staged `PhotoAssetExporter`, `PhotosImporter`, and
@@ -31,6 +43,8 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
   private var snapshots: [String: GallerySnapshot] = [:]
   private var snapshotOrder: [String] = []
   private var activeRequests: [String: Task<Void, Never>] = [:]
+  private var activeGeoTasks: [String: Task<Void, Never>] = [:]
+  private var activePhotoScope: ActiveGalleryScopeParams?
   private var cancellables = Set<AnyCancellable>()
 
   public init(appModel: AppModel, streamResolver: MiniFileStreamResolver) {
@@ -75,8 +89,94 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
           BridgeJson.galleryItemDto($0, streamResolver: self.streamResolver, canWrite: true)
         }
         self.notifyListeners("recentMediaUpdated", data: ["items": items])
+        self.refreshActivePhotoScopeOnLibraryChange()
       }
       .store(in: &cancellables)
+  }
+
+  private func refreshActivePhotoScopeOnLibraryChange() {
+    guard hasListeners("gallerySnapshotUpdated"), let params = activePhotoScope else { return }
+    let customPlaces = appModel.settings.galleryCustomPlaceNames
+    let allowOnlinePlaces = appModel.settings.galleryUseOnlinePlaceNames
+    let language = L10n.currentLanguage
+    let resolver = streamResolver
+    let fetchResult = photoSource.fetchResultSnapshot()
+    let requestId = "rev_\(photoSource.revision)"
+
+    Task.detached(priority: .userInitiated) { [weak self] in
+      guard let self else { return }
+      var rawItems: [GalleryItem] = []
+      var albums: [[String: Any]]? = nil
+      switch params.scopeKind {
+      case "LIBRARY":
+        rawItems = PhotoLibrarySource.fetchItemsSnapshot(inAlbum: nil, allAssetsResult: fetchResult)
+        if params.groupByRaw == "ALBUM" {
+          let fetchedAlbums = PhotoLibrarySource.fetchAlbumsSnapshot(
+            photosTitle: L10n.tr(.galleryPhotos, lang: language),
+            albumTitle: L10n.tr(.galleryGroupAlbum, lang: language))
+          albums = fetchedAlbums.map { BridgeJson.galleryAlbumDto($0, streamResolver: resolver) }
+        }
+      case "ALBUM":
+        rawItems = PhotoLibrarySource.fetchItemsSnapshot(
+          inAlbum: params.albumId, allAssetsResult: fetchResult)
+      case "PLACE":
+        let all = PhotoLibrarySource.fetchItemsSnapshot(inAlbum: nil, allAssetsResult: fetchResult)
+        let clusters = PlaceClusterer.cluster(all, language: language, customNames: customPlaces)
+        rawItems = clusters.first(where: { $0.id == (params.clusterId ?? "") })?.items ?? []
+      default:
+        return
+      }
+      if params.filter == .videos && params.videoSort == .largest {
+        rawItems = PhotoLibrarySource.resolveVideoSizes(for: rawItems)
+      }
+      let built = Self.buildGallerySections(
+        rawItems: rawItems,
+        scopeKind: params.scopeKind,
+        filter: params.filter,
+        groupByRaw: params.groupByRaw,
+        videoSort: params.videoSort,
+        language: language,
+        customPlaces: customPlaces)
+      let snapshotId = "gal_" + UUID().uuidString.lowercased()
+      let canonicalPaths = Self.canonicalPaths(for: built.flatItems)
+      let initialDtos = built.flatItems.prefix(min(params.initialLimit, built.flatItems.count)).map
+      {
+        BridgeJson.galleryItemDto($0, streamResolver: resolver, canWrite: true)
+      }
+      let snapshot = GallerySnapshot(
+        id: snapshotId, items: built.flatItems, canonicalPaths: canonicalPaths, canWrite: true)
+      let willRefreshGeo = allowOnlinePlaces && !built.geoPointsToResolve.isEmpty
+      await MainActor.run { [weak self] in
+        guard let self else { return }
+        self.storeSnapshot(snapshot)
+        var header: [String: Any] = [
+          "requestId": requestId,
+          "snapshotId": snapshotId,
+          "stage": "FULL",
+          "totalCount": built.flatItems.count,
+          "photoCount": rawItems.filter { $0.kind == .image }.count,
+          "videoCount": rawItems.filter { $0.kind == .video }.count,
+          "sections": built.sectionDtos,
+          "directSubfolders": [],
+          "nonMediaDirectCount": 0,
+          "hiddenByNomedia": false,
+          "truncatedByBudget": false,
+          "isRefreshingGeo": willRefreshGeo,
+          "initialItems": initialDtos,
+        ]
+        if let albums { header["albums"] = albums }
+        self.notifyListeners("gallerySnapshotUpdated", data: header)
+        if willRefreshGeo {
+          self.startOnlinePlaceEnrichment(
+            snapshotId: snapshotId,
+            requestId: requestId,
+            baseHeader: header,
+            geoTargets: built.geoPointsToResolve,
+            customPlaces: customPlaces,
+            language: language)
+        }
+      }
+    }
   }
 
   public override func handle(_ call: CapacitorPluginCall) {
@@ -126,7 +226,9 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       if let id = call.string("snapshotId") {
         snapshots.removeValue(forKey: id)
         snapshotOrder.removeAll { $0 == id }
+        activeGeoTasks.removeValue(forKey: id)?.cancel()
       }
+      if snapshots.isEmpty { activePhotoScope = nil }
       call.resolve()
 
     case "cancelRequest":
@@ -299,6 +401,20 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       return (fs, fsId, vPath)
     }()
 
+    if scopeKind == "LIBRARY" || scopeKind == "ALBUM" || scopeKind == "PLACE" {
+      activePhotoScope = ActiveGalleryScopeParams(
+        scopeKind: scopeKind,
+        albumId: scopeObj["albumId"] as? String,
+        clusterId: scopeObj["clusterId"] as? String,
+        filter: filter,
+        groupByRaw: groupByRaw,
+        videoSort: videoSort,
+        includeHidden: includeHidden,
+        initialLimit: initialLimit)
+    } else {
+      activePhotoScope = nil
+    }
+
     activeRequests[requestId]?.cancel()
     let task = Task.detached(priority: .userInitiated) { [weak self] in
       do {
@@ -381,64 +497,18 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         let photoCount = rawItems.filter { $0.kind == .image }.count
         let videoCount = rawItems.filter { $0.kind == .video }.count
 
-        var flatItems: [GalleryItem] = []
-        var sectionDtos: [[String: Any]] = []
+        let built = Self.buildGallerySections(
+          rawItems: rawItems,
+          scopeKind: scopeKind,
+          filter: filter,
+          groupByRaw: groupByRaw,
+          videoSort: videoSort,
+          language: language,
+          customPlaces: customPlaces)
+        let flatItems = built.flatItems
+        let sectionDtos = built.sectionDtos
 
-        if groupByRaw == "PLACE" && scopeKind != "PLACE" {
-          let filtered = TimelineBuilder.filterAndSort(rawItems, filter: filter, videoSort: videoSort)
-          let clusters = PlaceClusterer.cluster(
-            filtered, language: language, customNames: customPlaces)
-          for cluster in clusters {
-            let startIdx = flatItems.count
-            flatItems.append(contentsOf: cluster.items)
-            var sec: [String: Any] = [
-              "id": cluster.id,
-              "title": cluster.label,
-              "placeClusterId": cluster.id,
-              "startIndex": startIdx,
-              "count": cluster.items.count,
-            ]
-            if let latest = cluster.latestDate { sec["dateMs"] = BridgeJson.epochMs(latest) }
-            sectionDtos.append(sec)
-          }
-        } else {
-          let granularity: TimeGranularity
-          switch groupByRaw {
-          case "MONTH": granularity = .month
-          case "YEAR": granularity = .year
-          default: granularity = .day
-          }
-          let built = TimelineBuilder.buildSections(
-            rawItems,
-            filter: filter,
-            granularity: granularity,
-            videoSort: videoSort,
-            language: language,
-            placeLabelForSection: { items in
-              PlaceClusterer.dominantPlaceLabel(
-                for: items, language: language, customNames: customPlaces)
-            })
-          for sec in built {
-            let startIdx = flatItems.count
-            flatItems.append(contentsOf: sec.items)
-            var dto: [String: Any] = [
-              "id": sec.id,
-              "title": sec.title,
-              "startIndex": startIdx,
-              "count": sec.items.count,
-            ]
-            if let sub = sec.subtitle { dto["subtitle"] = sub }
-            if let dt = sec.anchorDate { dto["dateMs"] = BridgeJson.epochMs(dt) }
-            sectionDtos.append(dto)
-          }
-        }
-
-        let canonicalPaths: [String] = flatItems.map { item in
-          switch item.origin {
-          case .asset(let localId): return MiniFileCanonicalPath.formatPhotoAsset(localId)
-          case .file(let fsId, let path): return MiniFileCanonicalPath.format(fsId: fsId, path: path)
-          }
-        }
+        let canonicalPaths = Self.canonicalPaths(for: flatItems)
         let initialCount = min(initialLimit, flatItems.count)
         let initialDtos = flatItems.prefix(initialCount).map {
           BridgeJson.galleryItemDto($0, streamResolver: resolver, canWrite: canWrite)
@@ -446,6 +516,7 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         let snapshotId = "gal_" + UUID().uuidString.lowercased()
         let snapshot = GallerySnapshot(
           id: snapshotId, items: flatItems, canonicalPaths: canonicalPaths, canWrite: canWrite)
+        let willRefreshGeo = allowOnlinePlaces && !built.geoPointsToResolve.isEmpty
 
         await MainActor.run { [weak self] in
           guard let self else { return }
@@ -463,11 +534,20 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
             "nonMediaDirectCount": nonMediaDirectCount,
             "hiddenByNomedia": false,
             "truncatedByBudget": false,
-            "isRefreshingGeo": allowOnlinePlaces && groupByRaw == "PLACE",
+            "isRefreshingGeo": willRefreshGeo,
             "initialItems": initialDtos,
           ]
           if let albums { header["albums"] = albums }
           call.resolve(header)
+          if willRefreshGeo {
+            self.startOnlinePlaceEnrichment(
+              snapshotId: snapshotId,
+              requestId: requestId,
+              baseHeader: header,
+              geoTargets: built.geoPointsToResolve,
+              customPlaces: customPlaces,
+              language: language)
+          }
         }
       } catch {
         await MainActor.run { [weak self] in
@@ -477,6 +557,143 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       }
     }
     activeRequests[requestId] = task
+  }
+
+  private struct BuiltSections {
+    let flatItems: [GalleryItem]
+    let sectionDtos: [[String: Any]]
+    /// `(sectionIndex, isTitleUpdate, clusterId, representativePoint)`
+    let geoPointsToResolve: [(Int, Bool, String?, GeoPoint)]
+  }
+
+  private nonisolated static func canonicalPaths(for items: [GalleryItem]) -> [String] {
+    items.map { item in
+      switch item.origin {
+      case .asset(let localId): return MiniFileCanonicalPath.formatPhotoAsset(localId)
+      case .file(let fsId, let path): return MiniFileCanonicalPath.format(fsId: fsId, path: path)
+      }
+    }
+  }
+
+  private nonisolated static func buildGallerySections(
+    rawItems: [GalleryItem],
+    scopeKind: String,
+    filter: MediaFilter,
+    groupByRaw: String,
+    videoSort: VideoSort,
+    language: ResolvedLanguage,
+    customPlaces: [String: String]
+  ) -> BuiltSections {
+    var flatItems: [GalleryItem] = []
+    var sectionDtos: [[String: Any]] = []
+    var geoTargets: [(Int, Bool, String?, GeoPoint)] = []
+
+    if groupByRaw == "PLACE" && scopeKind != "PLACE" {
+      let filtered = TimelineBuilder.filterAndSort(rawItems, filter: filter, videoSort: videoSort)
+      let clusters = PlaceClusterer.cluster(
+        filtered, language: language, customNames: customPlaces)
+      for cluster in clusters {
+        let startIdx = flatItems.count
+        flatItems.append(contentsOf: cluster.items)
+        var sec: [String: Any] = [
+          "id": cluster.id,
+          "title": cluster.label,
+          "placeClusterId": cluster.id,
+          "startIndex": startIdx,
+          "count": cluster.items.count,
+        ]
+        if let latest = cluster.latestDate { sec["dateMs"] = BridgeJson.epochMs(latest) }
+        if let rep = cluster.centroid, rep.isValid, customPlaces[cluster.id] == nil {
+          geoTargets.append((sectionDtos.count, true, cluster.id, rep))
+        }
+        sectionDtos.append(sec)
+      }
+    } else {
+      let granularity: TimeGranularity
+      switch groupByRaw {
+      case "MONTH": granularity = .month
+      case "YEAR": granularity = .year
+      default: granularity = .day
+      }
+      let built = TimelineBuilder.buildSections(
+        rawItems,
+        filter: filter,
+        granularity: granularity,
+        videoSort: videoSort,
+        language: language,
+        placeLabelForSection: { items in
+          PlaceClusterer.dominantPlaceLabel(
+            for: items, language: language, customNames: customPlaces)
+        })
+      for sec in built {
+        let startIdx = flatItems.count
+        flatItems.append(contentsOf: sec.items)
+        var dto: [String: Any] = [
+          "id": sec.id,
+          "title": sec.title,
+          "startIndex": startIdx,
+          "count": sec.items.count,
+        ]
+        if let sub = sec.subtitle { dto["subtitle"] = sub }
+        if let dt = sec.anchorDate { dto["dateMs"] = BridgeJson.epochMs(dt) }
+        if let rep = sec.items.compactMap(\.geo).first(where: \.isValid) {
+          geoTargets.append((sectionDtos.count, false, nil, rep))
+        }
+        sectionDtos.append(dto)
+      }
+    }
+    return BuiltSections(
+      flatItems: flatItems, sectionDtos: sectionDtos, geoPointsToResolve: geoTargets)
+  }
+
+  /// P1-11: Resolves opt-in online place names via `PlaceNameResolver` (rate-limited, 0.01°
+  /// rounded), updates section titles/subtitles, emits `gallerySnapshotUpdated`, and fires
+  /// `geoRefreshDone`.
+  private func startOnlinePlaceEnrichment(
+    snapshotId: String,
+    requestId: String,
+    baseHeader: [String: Any],
+    geoTargets: [(Int, Bool, String?, GeoPoint)],
+    customPlaces: [String: String],
+    language: ResolvedLanguage
+  ) {
+    activeGeoTasks[snapshotId]?.cancel()
+    let headerBox = UncheckedBox(baseHeader)
+    let task = Task.detached(priority: .utility) { [weak self] in
+      var updatedSections = (headerBox.value["sections"] as? [[String: Any]]) ?? []
+      var changed = false
+      for (secIdx, isTitle, clusterId, point) in geoTargets {
+        guard !Task.isCancelled else { return }
+        guard secIdx < updatedSections.count else { continue }
+        let resolved = await PlaceNameResolver.shared.resolve(
+          point: point,
+          clusterId: clusterId,
+          customNames: customPlaces,
+          allowOnline: true,
+          language: language)
+        guard !resolved.isEmpty else { continue }
+        let key = isTitle ? "title" : "subtitle"
+        if (updatedSections[secIdx][key] as? String) != resolved {
+          updatedSections[secIdx][key] = resolved
+          changed = true
+        }
+      }
+      guard !Task.isCancelled else { return }
+      var updatedHeader = headerBox.value
+      updatedHeader["sections"] = updatedSections
+      updatedHeader["isRefreshingGeo"] = false
+      let outBox = UncheckedBox(updatedHeader)
+      await MainActor.run { [weak self] in
+        guard let self else { return }
+        self.activeGeoTasks.removeValue(forKey: snapshotId)
+        guard self.snapshots[snapshotId] != nil else { return }
+        if changed {
+          self.notifyListeners("gallerySnapshotUpdated", data: outBox.value)
+        }
+        self.notifyListeners("geoRefreshDone", data: ["snapshotId": snapshotId])
+      }
+    }
+    activeGeoTasks[snapshotId] = task
   }
 
   private func handleGetGalleryItems(_ call: CapacitorPluginCall) {
