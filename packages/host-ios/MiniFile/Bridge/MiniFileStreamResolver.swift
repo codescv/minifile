@@ -265,6 +265,7 @@ public enum MiniFileFileAccessGuard {
     guard !candReal.isEmpty, !CapacitorPathGuard.isBlockedPrivatePath(candReal) else {
       return false
     }
+    let canonicalRoots = allowedRoots.map(canonical)
     let priv = (privateDirs ?? defaultPrivateDirectories()).map(canonical)
     for p in priv {
       // Reject if candidate IS a private dir OR is an ancestor of a private dir (e.g. app
@@ -272,8 +273,16 @@ public enum MiniFileFileAccessGuard {
       if isSameOrDescendant(p, of: candReal) {
         return false
       }
+      // Reject if candidate is INSIDE a private dir unless it is strictly inside an explicit
+      // allowed root nested beneath that private dir (e.g. Caches/MiniFilePhotosOutbox/<session>/).
+      if isSameOrDescendant(candReal, of: p) {
+        let inNestedAllowedRoot = canonicalRoots.contains { root in
+          root != p && root.hasPrefix(p + "/") && candReal != root
+            && candReal.hasPrefix(root + "/")
+        }
+        if !inNestedAllowedRoot { return false }
+      }
     }
-    let canonicalRoots = allowedRoots.map(canonical)
     return canonicalRoots.contains { root in
       isSameOrDescendant(candReal, of: root)
     }

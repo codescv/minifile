@@ -252,7 +252,21 @@ public final class MiniFileSystemPlugin: CapacitorPlugin {
       s.httpPort = UInt16(p)
     }
     if let root = patch["httpRoot"] as? String {
-      if case .vfs(_, let vp)? = MiniFileCanonicalPath.parse(root, localRootURL: appModel.localFS.rootURL) {
+      let trimmed = root.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        s.httpShareRootPath = "/"
+      } else {
+        guard trimmed.hasPrefix("file://"),
+          case .vfs(let fsId, let vp)? = MiniFileCanonicalPath.parse(
+            trimmed, localRootURL: appModel.localFS.rootURL),
+          fsId == "local",
+          let localURL = appModel.localFS.localURL(for: vp),
+          MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+        else {
+          call.reject(
+            "HTTP share root must be a local folder under Documents", code: "INVALID_ARGUMENT")
+          return
+        }
         s.httpShareRootPath = vp
       }
     } else if patch["httpRoot"] is NSNull {
@@ -264,7 +278,21 @@ public final class MiniFileSystemPlugin: CapacitorPlugin {
       s.ftpPort = UInt16(p)
     }
     if let root = patch["ftpRoot"] as? String {
-      if case .vfs(_, let vp)? = MiniFileCanonicalPath.parse(root, localRootURL: appModel.localFS.rootURL) {
+      let trimmed = root.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        s.ftpShareRootPath = nil
+      } else {
+        guard trimmed.hasPrefix("file://"),
+          case .vfs(let fsId, let vp)? = MiniFileCanonicalPath.parse(
+            trimmed, localRootURL: appModel.localFS.rootURL),
+          fsId == "local",
+          let localURL = appModel.localFS.localURL(for: vp),
+          MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+        else {
+          call.reject(
+            "FTP share root must be a local folder under Documents", code: "INVALID_ARGUMENT")
+          return
+        }
         s.ftpShareRootPath = vp
       }
     } else if patch["ftpRoot"] is NSNull {
