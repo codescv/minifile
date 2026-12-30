@@ -252,6 +252,22 @@ class LauncherIconResourceTest {
         val appEl = apps.single()
         assertEquals("@mipmap/ic_launcher", appEl.androidAttr("icon"))
         assertEquals("@mipmap/ic_launcher", appEl.androidAttr("roundIcon"))
+
+        // Security P2-D: minifile:// deep-link filter must NOT be BROWSABLE so web pages cannot trigger hotspot joins
+        val filters = manifestDoc.childElements("intent-filter")
+        for (filter in filters) {
+            val dataNodes = filter.getElementsByTagName("data")
+            val hasMiniFileScheme = (0 until dataNodes.length).any { idx ->
+                (dataNodes.item(idx) as Element).androidAttr("scheme") == "minifile"
+            }
+            if (hasMiniFileScheme) {
+                val cats = filter.getElementsByTagName("category")
+                val hasBrowsable = (0 until cats.length).any { idx ->
+                    (cats.item(idx) as Element).androidAttr("name") == "android.intent.category.BROWSABLE"
+                }
+                assertTrue("minifile:// intent filter must not declare BROWSABLE category", !hasBrowsable)
+            }
+        }
     }
 
     @Test
