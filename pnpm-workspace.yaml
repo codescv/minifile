@@ -1,0 +1,23 @@
+packages:
+  - packages/*
+
+# Keep dependency lifecycle build scripts disabled across the workspace so no
+# transitive package can silently compile native binaries during install.
+onlyBuiltDependencies: []
+
+networkConcurrency: 4
+fetchRetries: 5
+fetchRetryMintimeout: 2000
+fetchRetryMaxtimeout: 15000
+
+# Fail loudly instead of pulling transitive native addons.
+overrides:
+  better-sqlite3: "-"
+  sqlite3: "-"
+  node-datachannel: "-"
+  canvas: "-"
+  sharp: "-"
+  utp-native: "-"
+  bufferutil: "-"
+  utf-8-validate: "-"
+  rollup: "4.64.0"

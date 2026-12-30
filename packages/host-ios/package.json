@@ -1,0 +1,21 @@
+{
+  "name": "@minifile/host-ios",
+  "version": "2.0.0",
+  "description": "MiniFile (Files) iOS zero-CocoaPods Swift Capacitor 8 host (iOS 17.0+).",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "ios:prepare": "node ../../scripts/prepare-ios.mjs",
+    "build:ipa": "bash ../../scripts/build-ios.sh"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

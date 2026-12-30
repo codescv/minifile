@@ -1,0 +1,39 @@
+{
+  "name": "@minifile/host-android",
+  "version": "2.0.0",
+  "description": "MiniFile (Files) Android Capacitor 8 host shell.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "vite dev web",
+    "build": "pnpm run build:web",
+    "build:web": "vite build web",
+    "cap:sync": "pnpm run build:web && cap sync android",
+    "build:apk:debug": "pnpm run cap:sync && cd android && ./gradlew assembleDebug",
+    "build:apk": "pnpm run cap:sync && cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.5.0",
+    "@capacitor/app": "^8.0.0",
+    "@capacitor/core": "^8.5.0",
+    "@minifile/platform": "workspace:*",
+    "@minifile/ui": "workspace:*",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.5.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.0"
+  }
+}

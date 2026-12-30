@@ -1,0 +1,34 @@
+{
+  "name": "minifile-monorepo",
+  "private": true,
+  "version": "2.0.0",
+  "description": "MiniFile (Files) v2.0.0 — Unified Capacitor 8 (Android / iOS) monorepo.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=10.26.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r exec tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "pnpm -r --if-present run build",
+    "build:web": "pnpm --filter @minifile/host-android run build:web",
+    "ios:prepare": "node scripts/prepare-ios.mjs",
+    "check:native": "node scripts/check-native-deps.mjs",
+    "e2e": "playwright test",
+    "bump-version": "node scripts/bump-version.mjs",
+    "release:ota": "node scripts/release-ota.mjs",
+    "dev:ui": "pnpm --filter @minifile/ui dev",
+    "build:apk": "pnpm --filter @minifile/host-android build:apk",
+    "build:apk:debug": "pnpm --filter @minifile/host-android build:apk:debug",
+    "build:ipa": "bash scripts/build-ios.sh"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "~22.20.5",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

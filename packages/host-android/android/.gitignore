@@ -1,0 +1,12 @@
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+app/build/
+capacitor-cordova-android-plugins/build/
+app/src/main/assets/public/
+/captures
+.externalNativeBuild
+.cxx
+local.properties

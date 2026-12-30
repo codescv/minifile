@@ -1,6 +1,6 @@
-# MiniFile
+# MiniFile (`Files`)
 
-Minimalist, offline-first **Android File Manager** with **Google Drive & FTP Remote Servers**, a built-in **HTTP QR File Share Server**, **RFC 959 / RFC 3659 Wireless FTP Server**, **Built-in PDF Viewer**, and a zero-dependency **Python 3 PC Companion** (CLI + Dual-Pane Web & Tkinter GUI).
+Minimalist, offline-first **Android & iOS File Manager** (unified **Capacitor 8 + React 19** UI modeled on Android Material Charcoal Dark + Light, backed by retained native Kotlin & Swift business-logic plugins) with **Google Drive, iCloud & FTP Remote Servers**, **Gallery / Photos Lens & Lossless Media Editors**, built-in **HTTP & FTP File Servers**, **App-to-App Peer Transfer** (LAN, BLE/L2CAP, Hotspot Direct & QR), **Built-in PDF & Text Viewers**, and a zero-dependency **Python 3 PC Companion** (CLI + Dual-Pane Web & Tkinter GUI).
 
 ---
 
@@ -49,8 +49,8 @@ Grab the latest release from [**GitHub Releases**](https://github.com/codescv/mi
 
 | Asset | Description |
 |-------|-------------|
-| `minifile-v1.1.0-release.apk` | Signed Android APK (`minSdk 26` / Android 8.0+, `targetSdk 35`) |
-| `minifile-companion-v1.1.0.zip` | Zero-dependency Python 3 PC Companion (`cli` + `gui`) |
+| `minifile-v2.0.0-release.apk` | Signed Android APK (`minSdk 26` / Android 8.0+, `targetSdk 36`, Capacitor 8) |
+| `minifile-companion-v2.0.0.zip` | Zero-dependency Python 3 PC Companion (`cli` + `gui`) |
 | `SHA256SUMS.txt` | SHA-256 checksums for release assets |
 
 ### Install PC Companion with `uv` (Recommended)
@@ -143,37 +143,57 @@ Open **Browse → Servers → `+ Add Server` → Google Drive** and pick any of 
 
 ---
 
-## Building & Testing from Source
+## Monorepo Layout & Building from Source
+
+```text
+packages/
+├── platform/      # @minifile/platform — Frozen Capacitor 8 plugin contracts, adapters, QR encoder, mock
+├── ui/            # @minifile/ui — Unified React 19 Material Charcoal UI (en/zh/ja, flat SVG icons)
+├── host-android/  # @minifile/host-android — Capacitor 8 Android host + 5 Kotlin plugins (zero Compose)
+└── host-ios/      # @minifile/host-ios — Zero-CocoaPods Capacitor 8 Swift host + 5 Swift plugins (zero SwiftUI)
+companion/         # Zero-dependency Python 3 PC Companion (CLI + Web/Tkinter GUI)
+```
 
 ### Prerequisites
+- **Node.js ≥ 22.13** & **pnpm ≥ 10.26** (`scripts/dev-env.sh` resolves `fnm` automatically)
 - **JDK 21** (`JAVA_HOME` pointing to JDK 21)
-- **Android SDK Platform 35** & Build-Tools `35.0.0` (`ANDROID_HOME`)
+- **Android SDK Platform 36** & Build-Tools `35.0.0` (`ANDROID_HOME`)
+- **Xcode 16+** (macOS, for standalone iOS IPA archive)
 - **Python 3.10+**
 
-### Build APKs & Run Unit Tests
+### Build & Run Tests
 ```bash
-# Build debug & release APKs and run pure-JVM Android unit tests + Lint
-./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug
+# Typecheck, Web unit tests, native-addon guard, and Playwright E2E
+scripts/dev-env.sh pnpm install
+scripts/dev-env.sh pnpm typecheck
+scripts/dev-env.sh pnpm test
+scripts/dev-env.sh pnpm run check:native
+scripts/dev-env.sh pnpm exec playwright test
 
-# Run PC Companion unit test suite (43 tests)
+# Build Web bundle, sync Capacitor Android, build APKs, and run Kotlin JUnit4 + Lint
+scripts/dev-env.sh pnpm --filter @minifile/host-android cap:sync
+(cd packages/host-android/android && ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug)
+
+# Prepare iOS WebBundle (for Xcode or signed IPA export on macOS)
+scripts/dev-env.sh pnpm ios:prepare
+APPLE_TEAM_ID=<TEAM_ID> bash scripts/build-ios.sh development
+
+# Run PC Companion unit tests & live Kotlin FtpServerEngine <-> Python Companion interop tests
 python3 -m unittest discover -s companion/tests -v
-
-# Run cross-component Kotlin FtpServerEngine <-> Python PC Companion integration suite
 python3 tools/run_interop_tests.py
 ```
 
 Output APKs:
-- Debug: `app/build/outputs/apk/debug/app-debug.apk`
-- Release: `app/build/outputs/apk/release/app-release.apk`
+- Debug: `packages/host-android/android/app/build/outputs/apk/debug/app-debug.apk`
+- Release: `packages/host-android/android/app/build/outputs/apk/release/app-release.apk`
 
-### iOS App (`ios/`)
+### iOS App (`packages/host-ios/`)
 
-MiniFile ("Files") for iOS is a self-contained single-target SwiftUI Xcode project (Xcode 16+, Swift 5, iOS 17+) in [`ios/`](ios/README.md) with zero third-party dependencies. Open `ios/MiniFile.xcodeproj` on macOS (after copying `ios/Config/Signing.local.xcconfig.example` to `Signing.local.xcconfig`), or export a signed IPA with `APPLE_TEAM_ID=<TEAM_ID> ios/scripts/build-ipa.sh development`. iOS versions are tracked independently of Android in `ios/Config/MiniFile.xcconfig` and tagged `ios-vX.Y.Z`.
+MiniFile ("Files") for iOS is a zero-CocoaPods single-target Capacitor 8 Swift Xcode project (`objectVersion 77`, iOS 17+) in `packages/host-ios/MiniFile.xcodeproj` sharing the unified React UI from `@minifile/ui` with retained native Swift plugins (`MiniFileVfs`, `MiniFileGallery`, `MiniFileTransfer`, `MiniFileSystem`, passive-only `MiniFileOta`). Copy `packages/host-ios/Config/Signing.local.xcconfig.example` to `Signing.local.xcconfig`, run `scripts/dev-env.sh pnpm ios:prepare`, and open `packages/host-ios/MiniFile.xcodeproj` on macOS.
 
 ---
 
 ## Documentation
 
-- [`DESIGN.md`](DESIGN.md) — Product & UX specification
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — VFS, FTP protocol, security invariants & module architecture
-- [`TEST_REPORT.md`](TEST_REPORT.md) — Full unit, JVM interop, security, and Android 15 emulator E2E verification report
+- [`DESIGN.md`](DESIGN.md) — Material Charcoal product & UX baseline specification
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — VFS, FTP/HTTP/iCloud/Peer protocol & security invariants

@@ -1,9 +1,0 @@
-// MiniFile iOS app settings (MiniFile target, Debug + Release).
-// iOS versions move independently of Android (tagged ios-vX.Y.Z).
-MARKETING_VERSION = 1.3.5
-CURRENT_PROJECT_VERSION = 10306
-PRODUCT_BUNDLE_IDENTIFIER = com.minifile.explorer
-IPHONEOS_DEPLOYMENT_TARGET = 17.0
-
-// Optional git-ignored local overrides (see Signing.local.xcconfig.example).
-#include? "Signing.local.xcconfig"
