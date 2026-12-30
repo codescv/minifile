@@ -1,0 +1,5 @@
+"NSLocalNetworkUsageDescription" = "Files は、HTTP および FTP サーバーの実行、近くの MiniFile デバイスの検出、ルーターを使わないデバイス間の直接ファイル転送のためにローカルネットワークとピアツーピア Wi-Fi を使用します。";
+"NSBluetoothAlwaysUsageDescription" = "Files は、QR コードや Wi-Fi パスワードなしで近くのスマートフォンを見つけて直接ファイルを転送するために Bluetooth を使用します。";
+"NSCameraUsageDescription" = "Files は、ホットスポットや近くのデバイスに直接接続するための QR コードを読み取る目的でカメラを使用します。";
+"NSPhotoLibraryUsageDescription" = "Files は、写真やビデオの閲覧、近くのデバイスへのオリジナル送信、簡単な切り抜きやトリミングの保存のために写真ライブラリにアクセスします。";
+"NSPhotoLibraryAddUsageDescription" = "Files は、近くのデバイスから受信した写真やビデオを写真ライブラリに保存します。";

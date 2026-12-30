@@ -1,0 +1,511 @@
+import AVFoundation
+import Foundation
+import PDFKit
+import Photos
+import UIKit
+
+/// Canonical cross-platform VFS path encoder/decoder (§2.2):
+/// - Local Primary: `file:///` or `file:///Received/photo.jpg`
+/// - iOS External:  `ext:<mountId>/docs/a.txt`
+/// - FTP Bookmark:  `ftp://<serverId>/media/a.mp4`
+/// - Google Drive:  `gdrive://<serverId>/Report.pdf`
+/// - iCloud:        `icloud://<serverId>/iCloud Drive/note.txt`
+/// - PhotoKit Item: `ph:<localIdentifier>`
+public enum MiniFileCanonicalPath: Equatable, Sendable {
+  case vfs(fsId: String, path: String)
+  case photoAsset(localIdentifier: String)
+
+  public static func format(fsId: String, path: String) -> String {
+    let norm = VfsPath.normalize(path)
+    if fsId == "local" {
+      return "file://" + norm
+    }
+    if fsId.hasPrefix("ext:") {
+      return fsId + norm
+    }
+    if fsId.hasPrefix("ftp:") {
+      return "ftp://" + String(fsId.dropFirst("ftp:".count)) + norm
+    }
+    if fsId.hasPrefix("gdrive:") {
+      return "gdrive://" + String(fsId.dropFirst("gdrive:".count)) + norm
+    }
+    if fsId.hasPrefix("icloud:") {
+      return "icloud://" + String(fsId.dropFirst("icloud:".count)) + norm
+    }
+    return "file://" + norm
+  }
+
+  public static func formatPhotoAsset(_ localIdentifier: String) -> String {
+    "ph:" + localIdentifier
+  }
+
+  public static func parse(_ raw: String, localRootURL: URL? = nil) -> MiniFileCanonicalPath? {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return nil }
+    if s.hasPrefix("ph:") {
+      let id = String(s.dropFirst(3))
+      return id.isEmpty ? nil : .photoAsset(localIdentifier: id)
+    }
+    if s.hasPrefix("ext:") {
+      let rest = String(s.dropFirst(4))
+      if let slash = rest.firstIndex(of: "/") {
+        let mountId = String(rest[..<slash])
+        guard !mountId.isEmpty else { return nil }
+        return .vfs(fsId: "ext:\(mountId)", path: VfsPath.normalize(String(rest[slash...])))
+      }
+      return rest.isEmpty ? nil : .vfs(fsId: "ext:\(rest)", path: "/")
+    }
+    for (prefix, fsPrefix) in [
+      ("ftp://", "ftp:"), ("gdrive://", "gdrive:"), ("icloud://", "icloud:"),
+    ] {
+      if s.hasPrefix(prefix) {
+        let rest = String(s.dropFirst(prefix.count))
+        if let slash = rest.firstIndex(of: "/") {
+          let serverId = String(rest[..<slash])
+          guard !serverId.isEmpty else { return nil }
+          return .vfs(fsId: fsPrefix + serverId, path: VfsPath.normalize(String(rest[slash...])))
+        }
+        return rest.isEmpty ? nil : .vfs(fsId: fsPrefix + rest, path: "/")
+      }
+    }
+    if s.hasPrefix("file://") {
+      var tail = String(s.dropFirst("file://".count))
+      if tail.isEmpty { return .vfs(fsId: "local", path: "/") }
+      if !tail.hasPrefix("/") { tail = "/" + tail }
+      // If caller passed a raw sandbox path inside localRootURL, rebase to virtual path.
+      if let localRootURL {
+        let rootPath = localRootURL.standardizedFileURL.path
+        let rootReal = localRootURL.standardizedFileURL.resolvingSymlinksInPath().path
+        for base in [rootPath, rootReal] {
+          let cleanBase = base.hasSuffix("/") ? String(base.dropLast()) : base
+          if tail == cleanBase {
+            return .vfs(fsId: "local", path: "/")
+          }
+          if tail.hasPrefix(cleanBase + "/") {
+            let rel = String(tail.dropFirst(cleanBase.count))
+            return .vfs(fsId: "local", path: VfsPath.normalize(rel))
+          }
+        }
+      }
+      return .vfs(fsId: "local", path: VfsPath.normalize(tail))
+    }
+    if s.hasPrefix("/") {
+      return .vfs(fsId: "local", path: VfsPath.normalize(s))
+    }
+    return nil
+  }
+}
+
+/// Active PDFKit document session bound to an opaque random `sessionId`.
+public final class PdfRenderSession: @unchecked Sendable {
+  public let sessionId: String
+  public let document: PDFDocument
+  public let tempFileURL: URL?
+  public let canonicalPath: String
+  private let lock = NSLock()
+
+  public init(
+    sessionId: String, document: PDFDocument, canonicalPath: String, tempFileURL: URL? = nil
+  ) {
+    self.sessionId = sessionId
+    self.document = document
+    self.canonicalPath = canonicalPath
+    self.tempFileURL = tempFileURL
+  }
+
+  public var pageCount: Int { lock.withLock { document.pageCount } }
+
+  public func pageMetrics() -> [(index: Int, widthPt: Double, heightPt: Double)] {
+    lock.withLock {
+      var out: [(Int, Double, Double)] = []
+      let count = document.pageCount
+      out.reserveCapacity(count)
+      for idx in 0..<count {
+        if let page = document.page(at: idx) {
+          let bounds = page.bounds(for: .mediaBox)
+          out.append((idx, Double(bounds.width), Double(bounds.height)))
+        } else {
+          out.append((idx, 612, 792))
+        }
+      }
+      return out
+    }
+  }
+
+  public func renderPage(index: Int, widthPx: Int) -> Data? {
+    lock.withLock {
+      guard index >= 0, index < document.pageCount, let page = document.page(at: index) else {
+        return nil
+      }
+      return autoreleasepool {
+        let box = page.bounds(for: .mediaBox)
+        guard box.width > 0, box.height > 0 else { return nil }
+        let clampedWidth = CGFloat(max(128, min(3072, widthPx)))
+        let scale = clampedWidth / box.width
+        let targetHeight = max(1, (box.height * scale).rounded())
+        let size = CGSize(width: clampedWidth, height: targetHeight)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { ctx in
+          UIColor.white.setFill()
+          ctx.fill(CGRect(origin: .zero, size: size))
+          ctx.cgContext.translateBy(x: 0, y: size.height)
+          ctx.cgContext.scaleBy(x: scale, y: -scale)
+          ctx.cgContext.translateBy(x: -box.origin.x, y: -box.origin.y)
+          page.draw(with: .mediaBox, to: ctx.cgContext)
+        }
+        return image.jpegData(compressionQuality: 0.88)
+      }
+    }
+  }
+
+  public func search(query: String, maxMatches: Int = 200) -> [[String: Any]] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    return lock.withLock {
+      let selections = document.findString(trimmed, withOptions: [.caseInsensitive])
+      var results: [[String: Any]] = []
+      for sel in selections.prefix(maxMatches) {
+        guard let page = sel.pages.first else { continue }
+        let pageIdx = document.index(for: page)
+        guard pageIdx != NSNotFound else { continue }
+        let box = page.bounds(for: .mediaBox)
+        guard box.width > 0, box.height > 0 else { continue }
+        let lineBounds = sel.selectionsByLine().map { $0.bounds(for: page) }
+        let rects: [[String: Any]] = (lineBounds.isEmpty ? [sel.bounds(for: page)] : lineBounds)
+          .map { r in
+            // Convert PDF bottom-left coordinates into normalized top-left [0, 1] rects.
+            let x = Double((r.origin.x - box.origin.x) / box.width)
+            let y = Double((box.maxY - r.maxY) / box.height)
+            let w = Double(r.width / box.width)
+            let h = Double(r.height / box.height)
+            return [
+              "x": max(0, min(1, x)),
+              "y": max(0, min(1, y)),
+              "w": max(0, min(1, w)),
+              "h": max(0, min(1, h)),
+            ]
+          }
+        let snippet = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? trimmed
+        results.append([
+          "pageIndex": pageIdx,
+          "snippet": snippet,
+          "rects": rects,
+        ])
+      }
+      return results
+    }
+  }
+
+  deinit {
+    if let tempFileURL { try? FileManager.default.removeItem(at: tempFileURL) }
+  }
+}
+
+/// Resolved media backing ready for 64-bit `Int64` streaming on `CapacitorSchemeHandler.ioQueue`.
+public enum ResolvedStreamMedia: @unchecked Sendable {
+  case localFile(url: URL, mimeType: String, size: Int64)
+  case remoteRequest(request: URLRequest, mimeType: String, size: Int64?)
+}
+
+/// Resolves AES-256-GCM sealed `/_minifile_stream_/` tokens to jailed files, PhotoKit assets,
+/// iCloud CDN proxies, PDF page renders, and large text streams.
+public final class MiniFileStreamResolver: @unchecked Sendable {
+  public let tokens: MiniFileStreamToken
+  private weak var appModel: AppModel?
+  private let localDocumentsURL: URL
+
+  private let pdfLock = NSLock()
+  private var pdfSessions: [String: PdfRenderSession] = [:]
+  private var pdfOrder: [String] = []
+  private static let maxPdfSessions = 8
+
+  public init(
+    appModel: AppModel?,
+    tokens: MiniFileStreamToken = MiniFileStreamToken(),
+    localDocumentsURL: URL? = nil
+  ) {
+    self.appModel = appModel
+    self.tokens = tokens
+    if let localDocumentsURL {
+      self.localDocumentsURL = localDocumentsURL.standardizedFileURL
+    } else {
+      self.localDocumentsURL =
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+        .standardizedFileURL ?? FileManager.default.temporaryDirectory
+    }
+  }
+
+  public func mintToken(kind: StreamTokenKind, canonicalPath: String, mtimeMs: Int64 = 0) -> String?
+  {
+    tokens.seal(kind: kind, path: canonicalPath, mtimeMs: mtimeMs)
+  }
+
+  // MARK: - PDF Session Registry
+
+  public func registerPdfSession(
+    document: PDFDocument, canonicalPath: String, tempFileURL: URL? = nil
+  ) -> PdfRenderSession {
+    var bytes = [UInt8](repeating: 0, count: 16)
+    _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    let sessionId = "pdf_" + MiniFileStreamToken.base64URLEncode(Data(bytes))
+    let session = PdfRenderSession(
+      sessionId: sessionId, document: document, canonicalPath: canonicalPath,
+      tempFileURL: tempFileURL)
+    pdfLock.withLock {
+      pdfSessions[sessionId] = session
+      pdfOrder.removeAll { $0 == sessionId }
+      pdfOrder.append(sessionId)
+      while pdfOrder.count > Self.maxPdfSessions {
+        let evicted = pdfOrder.removeFirst()
+        pdfSessions.removeValue(forKey: evicted)
+      }
+    }
+    return session
+  }
+
+  public func pdfSession(_ sessionId: String) -> PdfRenderSession? {
+    pdfLock.withLock { pdfSessions[sessionId] }
+  }
+
+  public func closePdfSession(_ sessionId: String) {
+    pdfLock.withLock {
+      pdfSessions.removeValue(forKey: sessionId)
+      pdfOrder.removeAll { $0 == sessionId }
+    }
+  }
+
+  // MARK: - Probe 5 GiB Sparse File (Hosted FoM Test / Spike Only)
+
+  public func resolveProbe5gURL() -> URL? {
+    let fm = FileManager.default
+    let candidate = localDocumentsURL.appendingPathComponent("minifile_spike_sparse.bin")
+    guard fm.fileExists(atPath: candidate.path) else { return nil }
+    // Reject symlinks and verify canonical containment strictly inside Documents/.
+    if let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+      let type = attrs[.type] as? FileAttributeType, type == .typeSymbolicLink
+    {
+      return nil
+    }
+    let rootReal = localDocumentsURL.resolvingSymlinksInPath().path
+    let candReal = candidate.resolvingSymlinksInPath().path
+    let prefix = rootReal.hasSuffix("/") ? rootReal : rootReal + "/"
+    guard candReal.hasPrefix(prefix), !CapacitorPathGuard.isBlockedPrivatePath(candReal) else {
+      return nil
+    }
+    return candidate
+  }
+
+  // MARK: - VFS Backend Lookup
+
+  private func resolveVfsItem(_ canonical: String) async -> (
+    fs: VirtualFileSystem, path: String
+  )? {
+    guard let parsed = MiniFileCanonicalPath.parse(canonical, localRootURL: localDocumentsURL),
+      case .vfs(let fsId, let path) = parsed
+    else { return nil }
+    return await MainActor.run { [weak appModel] in
+      guard let fs = appModel?.fileSystem(fsId) else { return nil }
+      return (fs, path)
+    }
+  }
+
+  private func verifyJailedLocalURL(_ url: URL, inside fs: VirtualFileSystem) -> URL? {
+    let candReal = url.standardizedFileURL.resolvingSymlinksInPath().path
+    guard !CapacitorPathGuard.isBlockedPrivatePath(candReal) else { return nil }
+    if let localFS = fs as? LocalFileSystem {
+      let rootReal = localFS.rootURL.standardizedFileURL.resolvingSymlinksInPath().path
+      let prefix = rootReal.hasSuffix("/") ? rootReal : rootReal + "/"
+      guard candReal == rootReal || candReal.hasPrefix(prefix) else { return nil }
+    }
+    return url
+  }
+
+  // MARK: - Thumbnails
+
+  public func resolveThumbnailData(token: String, px: Int) async -> (data: Data, mime: String)? {
+    guard let payload = tokens.unseal(token, expectedKind: .thumb) else { return nil }
+    guard let parsed = MiniFileCanonicalPath.parse(payload.p, localRootURL: localDocumentsURL)
+    else { return nil }
+
+    switch parsed {
+    case .photoAsset(let assetId):
+      return await fetchPhotoKitThumbnail(localIdentifier: assetId, px: px)
+
+    case .vfs(let fsId, let path):
+      let fs = await MainActor.run { [weak appModel] in appModel?.fileSystem(fsId) }
+      guard let fs else { return nil }
+      if let icloud = fs as? ICloudThumbnailProviding,
+        let data = await icloud.thumbnailData(for: path, maxPixelSize: px)
+      {
+        return (data, "image/jpeg")
+      }
+      if let rawURL = fs.localURL(for: path), let url = verifyJailedLocalURL(rawURL, inside: fs) {
+        let kind = FileKind.classify(name: url.lastPathComponent, isDirectory: false)
+        if kind == .video {
+          if let img = await ThumbnailPipeline.videoThumbnail(at: url, maxPixelSize: px),
+            let jpeg = img.jpegData(compressionQuality: 0.78)
+          {
+            return (jpeg, "image/jpeg")
+          }
+          return nil
+        }
+        if let img = ThumbnailPipeline.downsampleImage(at: url, maxPixelSize: px),
+          let jpeg = img.jpegData(compressionQuality: 0.8)
+        {
+          return (jpeg, "image/jpeg")
+        }
+      }
+      return nil
+    }
+  }
+
+  private func fetchPhotoKitThumbnail(localIdentifier: String, px: Int) async -> (Data, String)? {
+    let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+    guard let asset = fetched.firstObject else { return nil }
+    let targetSize = CGSize(width: px, height: px)
+    return await withCheckedContinuation { cont in
+      var resumed = false
+      let opts = PHImageRequestOptions()
+      opts.deliveryMode = .highQualityFormat
+      opts.resizeMode = .fast
+      opts.isNetworkAccessAllowed = false
+      opts.isSynchronous = false
+      PHImageManager.default().requestImage(
+        for: asset, targetSize: targetSize, contentMode: .aspectFill, options: opts
+      ) { image, info in
+        let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+        if degraded { return }
+        guard !resumed else { return }
+        resumed = true
+        if let jpeg = image?.jpegData(compressionQuality: 0.8) {
+          cont.resume(returning: (jpeg, "image/jpeg"))
+        } else {
+          cont.resume(returning: nil)
+        }
+      }
+    }
+  }
+
+  // MARK: - Full Screen Images
+
+  public func resolveImageData(token: String, maxPx: Int) async -> (data: Data, mime: String)? {
+    guard let payload = tokens.unseal(token, expectedKind: .image) else { return nil }
+    guard let parsed = MiniFileCanonicalPath.parse(payload.p, localRootURL: localDocumentsURL)
+    else { return nil }
+
+    switch parsed {
+    case .photoAsset(let assetId):
+      let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil)
+      guard let asset = fetched.firstObject else { return nil }
+      let img = try? await PhotoLibrarySource.shared.loadFullImage(
+        for: asset, maxPixelSize: maxPx, allowNetwork: true, onProgress: { _ in })
+      guard let jpeg = img?.jpegData(compressionQuality: 0.9) else { return nil }
+      return (jpeg, "image/jpeg")
+
+    case .vfs(let fsId, let path):
+      let fs = await MainActor.run { [weak appModel] in appModel?.fileSystem(fsId) }
+      guard let fs else { return nil }
+      let fileURL: URL
+      if let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs) {
+        fileURL = jailed
+      } else {
+        guard let materialized = try? await AppModel.materialize(VfsItem(fs: fs, path: path)) else {
+          return nil
+        }
+        fileURL = materialized
+      }
+      return autoreleasepool {
+        guard let img = ThumbnailPipeline.downsampleImage(at: fileURL, maxPixelSize: maxPx),
+          let jpeg = img.jpegData(compressionQuality: 0.9)
+        else { return nil }
+        return (jpeg, "image/jpeg")
+      }
+    }
+  }
+
+  // MARK: - Media Streams (64-bit Range)
+
+  public func resolveMedia(token: String) async -> ResolvedStreamMedia? {
+    guard let payload = tokens.unseal(token, expectedKind: .media) else { return nil }
+    guard let parsed = MiniFileCanonicalPath.parse(payload.p, localRootURL: localDocumentsURL)
+    else { return nil }
+
+    switch parsed {
+    case .photoAsset(let assetId):
+      let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil)
+      guard let asset = fetched.firstObject else { return nil }
+      if asset.mediaType == .video {
+        if let avAsset = try? await PhotoLibrarySource.shared.loadAVAsset(
+          for: asset, allowNetwork: true),
+          let urlAsset = avAsset as? AVURLAsset
+        {
+          let url = urlAsset.url
+          let size =
+            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
+            .int64Value ?? 0
+          return .localFile(
+            url: url, mimeType: CapacitorMIME.type(forPath: url.path), size: size)
+        }
+        return nil
+      }
+      // Still image requested over /media/: export temp JPEG/original
+      if let session = try? await PhotoAssetExporter.export(assets: [asset]),
+        let url = session.urls.first
+      {
+        let size =
+          ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?
+          .int64Value ?? 0
+        return .localFile(url: url, mimeType: CapacitorMIME.type(forPath: url.path), size: size)
+      }
+      return nil
+
+    case .vfs(let fsId, let path):
+      let fs = await MainActor.run { [weak appModel] in appModel?.fileSystem(fsId) }
+      guard let fs else { return nil }
+      if let rawURL = fs.localURL(for: path), let jailed = verifyJailedLocalURL(rawURL, inside: fs) {
+        let size =
+          ((try? FileManager.default.attributesOfItem(atPath: jailed.path))?[.size] as? NSNumber)?
+          .int64Value ?? 0
+        return .localFile(
+          url: jailed, mimeType: CapacitorMIME.type(forPath: jailed.path), size: size)
+      }
+      // Cookie-free iCloud CDN streaming URLRequest when available.
+      if let icloud = fs as? ICloudThumbnailProviding,
+        let req = try? await icloud.streamingMediaRequest(for: path)
+      {
+        let node = try? await fs.stat(path)
+        let mime = node?.mimeType ?? CapacitorMIME.type(forPath: path)
+        let size = (node?.size ?? -1) >= 0 ? node?.size : nil
+        return .remoteRequest(request: req, mimeType: mime, size: size)
+      }
+      // Other remote VFS (FTP / Google Drive): materialize to cache for full Range seeking.
+      guard let materialized = try? await AppModel.materialize(VfsItem(fs: fs, path: path)) else {
+        return nil
+      }
+      let size =
+        ((try? FileManager.default.attributesOfItem(atPath: materialized.path))?[.size]
+          as? NSNumber)?.int64Value ?? 0
+      return .localFile(
+        url: materialized, mimeType: CapacitorMIME.type(forPath: materialized.path), size: size)
+    }
+  }
+
+  // MARK: - Large Text Streams (>2 MiB..20 MiB)
+
+  public func resolveTextData(
+    token: String, charset: String?, maxBytes: Int?
+  ) async -> Data? {
+    guard let payload = tokens.unseal(token, expectedKind: .text) else { return nil }
+    guard let (fs, path) = await resolveVfsItem(payload.p) else { return nil }
+    let limit = max(1024, min(20 * 1024 * 1024, maxBytes ?? (20 * 1024 * 1024)))
+    if let rawURL = fs.localURL(for: path), verifyJailedLocalURL(rawURL, inside: fs) == nil {
+      return nil
+    }
+    guard let raw = try? await fs.readData(path, limit: limit) else { return nil }
+    let decoded = TextCodec.decodeWithMetadata(raw, overrideCharset: charset)
+    return Data(decoded.text.utf8)
+  }
+}
