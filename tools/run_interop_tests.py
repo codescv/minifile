@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ANDROID_DIR = REPO_ROOT / "packages" / "host-android" / "android"
 COMPANION_DIR = REPO_ROOT / "companion"
 DEFAULT_JAVA_HOME = str(Path.home() / ".jdks" / "jdk21")
 DEFAULT_ANDROID_HOME = str(Path.home() / "Android" / "Sdk")
@@ -300,7 +301,7 @@ def main() -> int:
         env["MINIFILE_FTP_STOP_FILE"] = str(stop_file)
 
         gradle_cmd = [
-            str(REPO_ROOT / "gradlew"),
+            str(ANDROID_DIR / "gradlew"),
             "--offline",
             ":app:testDebugUnitTest",
             "--tests",
@@ -311,7 +312,7 @@ def main() -> int:
         print(f"[interop] Starting Kotlin FtpServerEngine via: {' '.join(gradle_cmd)}")
         gradle_proc = subprocess.Popen(
             gradle_cmd,
-            cwd=str(REPO_ROOT),
+            cwd=str(ANDROID_DIR),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

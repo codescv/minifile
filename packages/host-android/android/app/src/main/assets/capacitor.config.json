@@ -1,0 +1,22 @@
+{
+  "appId": "com.minifile.explorer",
+  "appName": "Files",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "minWebViewVersion": 91,
+    "resolveServiceWorkerRequests": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    },
+    "SystemBars": {
+      "insetsHandling": "disable"
+    }
+  }
+}

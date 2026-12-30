@@ -1,0 +1,106 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def rawKeystorePath = System.getenv('MINIFILE_KEYSTORE')
+def hasReleaseKeystore = rawKeystorePath != null && !rawKeystorePath.trim().isEmpty() && file(rawKeystorePath).isFile()
+
+def apiBase = System.getenv('MINIFILE_UPDATE_API_BASE')
+if (apiBase == null || apiBase.trim().isEmpty()) {
+    apiBase = 'https://api.github.com/repos/codescv/minifile'
+}
+def gdriveClientId = (System.getenv('MINIFILE_GDRIVE_CLIENT_ID') ?: '')
+    .trim()
+    .replace('\\', '\\\\')
+    .replace('"', '\\"')
+
+android {
+    namespace = "com.minifile.explorer"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.minifile.explorer"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 20000
+        versionName "2.0.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField "boolean", "THUMBNAILS", "true"
+        buildConfigField "String", "UPDATE_API_BASE", "\"${apiBase}\""
+        buildConfigField "String", "GDRIVE_DEFAULT_CLIENT_ID", "\"${gdriveClientId}\""
+
+        aaptOptions {
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(rawKeystorePath)
+                storePassword System.getenv('MINIFILE_KEYSTORE_PASSWORD') ?: ''
+                keyAlias System.getenv('MINIFILE_KEY_ALIAS') ?: ''
+                keyPassword System.getenv('MINIFILE_KEY_PASSWORD') ?: ''
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            versionNameSuffix "-DEBUG"
+        }
+        release {
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
+    packaging {
+        resources {
+            excludes += ['/META-INF/{AL2.0,LGPL2.1}', 'META-INF/*.kotlin_module']
+        }
+    }
+}
+
+repositories {
+    flatDir {
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-ktx:$androidxCoreVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+    implementation "androidx.documentfile:documentfile:1.0.1"
+    implementation "androidx.exifinterface:exifinterface:1.4.1"
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
+    implementation project(':capacitor-android')
+    implementation project(':capacitor-cordova-android-plugins')
+
+    testImplementation "junit:junit:$junitVersion"
+    testImplementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0"
+    testImplementation "org.json:json:20240303"
+}
+
+apply from: 'capacitor.build.gradle'
