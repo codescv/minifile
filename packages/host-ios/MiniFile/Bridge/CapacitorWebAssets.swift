@@ -143,11 +143,52 @@ public enum CapacitorPathGuard {
 
   /// Blocks private app-internal config/credential/OTA paths from ever being served over
   /// `capacitor://localhost` or read/written via local VFS / transfer endpoints.
+  ///
+  /// Uses exact canonical comparisons against the real sandbox `Library/`, `Application Support/`,
+  /// and `Caches/` directories so a user's own `Documents/Library` folder is NEVER falsely blocked.
   public static func isBlockedPrivatePath(_ canonicalPath: String) -> Bool {
-    let lower = canonicalPath.lowercased()
+    let normalized = canonicalPath.count > 1 && canonicalPath.hasSuffix("/")
+      ? String(canonicalPath.dropLast()) : canonicalPath
+    let lower = normalized.lowercased()
     let comps = lower.split(separator: "/").map(String.init)
     if comps.last == "native-bridge.js" { return true }
     if comps.contains("vibeota") || comps.contains("vibe_ota") { return true }
+
+    // 1. Exact canonical comparison against the real app sandbox Library / Application Support /
+    //    Caches directories (permitting only files inside Caches/MiniFilePhotosOutbox/).
+    let fm = FileManager.default
+    let outboxReal: String? = fm.urls(for: .cachesDirectory, in: .userDomainMask).first.map {
+      $0.appendingPathComponent("MiniFilePhotosOutbox", isDirectory: true)
+        .standardizedFileURL.resolvingSymlinksInPath().path
+    }
+    let inRealOutbox: Bool = {
+      guard let outboxReal else { return false }
+      let cleanOutbox = outboxReal.hasSuffix("/") ? String(outboxReal.dropLast()) : outboxReal
+      return normalized.hasPrefix(cleanOutbox + "/")
+    }()
+
+    for searchDir in [
+      FileManager.SearchPathDirectory.libraryDirectory,
+      .applicationSupportDirectory,
+      .cachesDirectory,
+    ] {
+      if let url = fm.urls(for: searchDir, in: .userDomainMask).first {
+        var dirReal = url.standardizedFileURL.resolvingSymlinksInPath().path
+        if dirReal.count > 1 && dirReal.hasSuffix("/") { dirReal.removeLast() }
+        if normalized == dirReal || normalized.hasPrefix(dirReal + "/") {
+          if searchDir == .libraryDirectory || searchDir == .cachesDirectory {
+            if inRealOutbox { continue }
+          }
+          return true
+        }
+      }
+    }
+
+    // 2. Defense-in-depth patterns for synthetic / non-local-container paths, explicitly exempting
+    //    user files under `/documents/` so `Documents/Library` is never blocked.
+    if lower.contains("/documents/") || lower.hasSuffix("/documents") {
+      return false
+    }
     if lower.contains("/library/preferences/") || lower.hasSuffix("/library/preferences") {
       return true
     }
@@ -165,7 +206,7 @@ public enum CapacitorPathGuard {
       return true
     }
     if lower.contains("/caches/updates/") || lower.hasSuffix("/caches/updates") { return true }
-    if lower.hasSuffix("/library") || lower.hasSuffix("/library/caches") { return true }
+    if lower.hasSuffix("/library/caches") { return true }
     if lower.contains("/library/caches/") && !lower.contains("/library/caches/minifilephotosoutbox/") {
       return true
     }

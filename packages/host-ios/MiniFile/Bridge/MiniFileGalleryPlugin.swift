@@ -15,6 +15,7 @@ private struct GallerySnapshot {
 
 /// Active PhotoKit scope configuration tracked for live `gallerySnapshotUpdated` emissions (P1-11).
 private struct ActiveGalleryScopeParams {
+  let snapshotId: String
   let scopeKind: String
   let albumId: String?
   let clusterId: String?
@@ -95,7 +96,11 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
   }
 
   private func refreshActivePhotoScopeOnLibraryChange() {
-    guard hasListeners("gallerySnapshotUpdated"), let params = activePhotoScope else { return }
+    guard hasListeners("gallerySnapshotUpdated"),
+      let params = activePhotoScope,
+      snapshots[params.snapshotId] != nil
+    else { return }
+    let snapshotId = params.snapshotId
     let customPlaces = appModel.settings.galleryCustomPlaceNames
     let allowOnlinePlaces = appModel.settings.galleryUseOnlinePlaceNames
     let language = L10n.currentLanguage
@@ -137,7 +142,6 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         videoSort: params.videoSort,
         language: language,
         customPlaces: customPlaces)
-      let snapshotId = "gal_" + UUID().uuidString.lowercased()
       let canonicalPaths = Self.canonicalPaths(for: built.flatItems)
       let initialDtos = built.flatItems.prefix(min(params.initialLimit, built.flatItems.count)).map
       {
@@ -146,16 +150,21 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       let snapshot = GallerySnapshot(
         id: snapshotId, items: built.flatItems, canonicalPaths: canonicalPaths, canWrite: true)
       let willRefreshGeo = allowOnlinePlaces && !built.geoPointsToResolve.isEmpty
+      let photoCount = rawItems.filter { $0.kind == .image }.count
+      let videoCount = rawItems.filter { $0.kind == .video }.count
       await MainActor.run { [weak self] in
         guard let self else { return }
+        // P1-6: Only update in place if the same snapshotId is still open (never allocate a new
+        // LRU slot or emit a mismatched snapshotId that GalleryScreen would ignore).
+        guard self.snapshots[snapshotId] != nil else { return }
         self.storeSnapshot(snapshot)
         var header: [String: Any] = [
           "requestId": requestId,
           "snapshotId": snapshotId,
           "stage": "FULL",
           "totalCount": built.flatItems.count,
-          "photoCount": rawItems.filter { $0.kind == .image }.count,
-          "videoCount": rawItems.filter { $0.kind == .video }.count,
+          "photoCount": photoCount,
+          "videoCount": videoCount,
           "sections": built.sectionDtos,
           "directSubfolders": [],
           "nonMediaDirectCount": 0,
@@ -227,6 +236,7 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         snapshots.removeValue(forKey: id)
         snapshotOrder.removeAll { $0 == id }
         activeGeoTasks.removeValue(forKey: id)?.cancel()
+        if activePhotoScope?.snapshotId == id { activePhotoScope = nil }
       }
       if snapshots.isEmpty { activePhotoScope = nil }
       call.resolve()
@@ -401,8 +411,10 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
       return (fs, fsId, vPath)
     }()
 
+    let snapshotId = "gal_" + UUID().uuidString.lowercased()
     if scopeKind == "LIBRARY" || scopeKind == "ALBUM" || scopeKind == "PLACE" {
       activePhotoScope = ActiveGalleryScopeParams(
+        snapshotId: snapshotId,
         scopeKind: scopeKind,
         albumId: scopeObj["albumId"] as? String,
         clusterId: scopeObj["clusterId"] as? String,
@@ -513,7 +525,6 @@ public final class MiniFileGalleryPlugin: CapacitorPlugin {
         let initialDtos = flatItems.prefix(initialCount).map {
           BridgeJson.galleryItemDto($0, streamResolver: resolver, canWrite: canWrite)
         }
-        let snapshotId = "gal_" + UUID().uuidString.lowercased()
         let snapshot = GallerySnapshot(
           id: snapshotId, items: flatItems, canonicalPaths: canonicalPaths, canWrite: canWrite)
         let willRefreshGeo = allowOnlinePlaces && !built.geoPointsToResolve.isEmpty

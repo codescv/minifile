@@ -339,9 +339,37 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     }
   }
 
+  /// Resolves a staged `file://` URL strictly inside `Caches/MiniFilePhotosOutbox/` (P0-1
+  /// defense-in-depth so both direct `ph:` paths and staged outbox paths work cleanly in
+  /// `resolveVfs`, `transfer`, and `shareItems`).
+  private func resolveOutboxFileURL(_ rawPath: String) -> URL? {
+    guard rawPath.hasPrefix("file://") else { return nil }
+    let rawTail = String(rawPath.dropFirst("file://".count))
+    guard rawTail.hasPrefix("/") else { return nil }
+    let candidateURL = URL(fileURLWithPath: rawTail)
+    let candReal = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
+    var outboxReal = PhotoAssetExporter.defaultOutboxBaseURL()
+      .standardizedFileURL.resolvingSymlinksInPath().path
+    if outboxReal.count > 1 && outboxReal.hasSuffix("/") { outboxReal.removeLast() }
+    guard candReal.hasPrefix(outboxReal + "/"),
+      MiniFileFileAccessGuard.isAllowedLocalFile(candidateURL, appModel: appModel),
+      FileManager.default.fileExists(atPath: candReal)
+    else { return nil }
+    return URL(fileURLWithPath: candReal)
+  }
+
   private func resolveVfs(_ rawPath: String) throws -> (
     fs: VirtualFileSystem, fsId: String, path: String
   ) {
+    // Allow staged outbox files strictly inside Caches/MiniFilePhotosOutbox/ (P0-1).
+    if let stagedURL = resolveOutboxFileURL(rawPath) {
+      let stagedFS = LocalFileSystem(
+        id: "staged-outbox",
+        displayName: "Staged",
+        rootURL: stagedURL.deletingLastPathComponent(),
+        readOnly: true)
+      return (stagedFS, "staged-outbox", "/" + stagedURL.lastPathComponent)
+    }
     // Reject raw sandbox paths pointing outside allowed roots (e.g., Application Support / Library).
     if rawPath.hasPrefix("file://") {
       let rawTail = String(rawPath.dropFirst("file://".count))
@@ -534,6 +562,43 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
   private func handleStat(_ call: CapacitorPluginCall) {
     guard let raw = call.string("path") else {
       call.reject("Missing path", code: "INVALID_ARGUMENT")
+      return
+    }
+    // Support `ph:` PhotoKit asset stat so MediaEditor/MediaViewer can inspect MIME & filename.
+    if let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL),
+      case .photoAsset(let localId) = parsed
+    {
+      guard PhotoLibrarySource.shared.authState.canBrowseLibrary,
+        let asset = PhotoLibrarySource.shared.asset(forLocalIdentifier: localId)
+      else {
+        call.resolve(["node": NSNull()])
+        return
+      }
+      let isVideo = asset.mediaType == .video
+      let resources = PHAssetResource.assetResources(for: asset)
+      let primary =
+        resources.first { $0.type == (isVideo ? .video : .photo) } ?? resources.first
+      let name = primary?.originalFilename ?? (isVideo ? "Video.mov" : "Photo.heic")
+      let mime = isVideo ? "video/quicktime" : "image/heic"
+      let mtimeMs = BridgeJson.epochMs(asset.modificationDate ?? asset.creationDate)
+      var dto: [String: Any] = [
+        "path": raw,
+        "name": name,
+        "isDirectory": false,
+        "size": -1,
+        "lastModifiedMs": mtimeMs,
+        "mimeType": mime,
+        "isHidden": false,
+        "canRead": true,
+        "canWrite": true,
+        "isSymlink": false,
+        "childCount": -1,
+        "hasNomedia": false,
+      ]
+      if let tok = streamResolver.mintToken(kind: .thumb, canonicalPath: raw, mtimeMs: mtimeMs) {
+        dto["thumbToken"] = tok
+      }
+      call.resolve(["node": dto])
       return
     }
     let resolved: (fs: VirtualFileSystem, fsId: String, path: String)
@@ -2122,6 +2187,11 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
         var urls: [URL] = []
         var photoAssets: [PHAsset] = []
         for raw in rawPaths {
+          // Support staged outbox files strictly inside Caches/MiniFilePhotosOutbox/ (P0-1).
+          if let stagedURL = resolveOutboxFileURL(raw) {
+            urls.append(stagedURL)
+            continue
+          }
           guard
             let parsed = MiniFileCanonicalPath.parse(raw, localRootURL: appModel.localFS.rootURL)
           else { continue }
@@ -2132,6 +2202,12 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
             }
           case .vfs(let fsId, let vPath):
             if let fs = appModel.fileSystem(fsId) {
+              if let localURL = fs.localURL(for: vPath),
+                !MiniFileFileAccessGuard.isAllowedLocalFile(localURL, appModel: appModel)
+              {
+                throw CapacitorPluginError(
+                  "Access denied for path outside allowed roots", code: "PERMISSION_DENIED")
+              }
               let u = try await AppModel.materialize(VfsItem(fs: fs, path: vPath))
               urls.append(u)
             }
