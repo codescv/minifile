@@ -25,6 +25,7 @@ import { PropertiesSheet } from '../components/PropertiesSheet.js';
 import { QrManualFallbackDialog } from '../components/QrManualFallbackDialog.js';
 import { SaveSharedFilesSheet } from '../components/SaveSharedFilesSheet.js';
 import { SendToDeviceSheet } from '../components/SendToDeviceSheet.js';
+import { ServerDialog } from '../components/ServerDialogs.js';
 import { ArchivePreviewScreen } from '../screens/ArchivePreviewScreen.js';
 import { BrowserScreen } from '../screens/BrowserScreen.js';
 import { FavoritesScreen } from '../screens/FavoritesScreen.js';
@@ -49,6 +50,7 @@ function MiniFileShell() {
     capabilities,
     nav,
     activeOperations,
+    failedOperations,
     transferSnapshot,
     incomingShare,
     apkUpdateState,
@@ -222,18 +224,25 @@ function MiniFileShell() {
         </div>
       </div>
 
-      {/* Floating Active Operations Pill (suppressed while BLE link dialog is shown) */}
-      {activeOperations.length > 0 && !transferSnapshot?.bleLinkUi && (
-        <div style={{ padding: '4px 16px' }}>
-          <button
-            type="button"
-            className="mf-btn mf-btn-tonal mf-btn-sm"
-            onClick={() => setModals((m) => ({ ...m, activeOperationsOpen: true }))}
-          >
-            {t('active_operations')} ({activeOperations.length})
-          </button>
-        </div>
-      )}
+      {/* Floating Active/Failed Operations Pill (suppressed while BLE link dialog is shown) */}
+      {(() => {
+        const activeIds = new Set(activeOperations.map((op) => op.id));
+        const totalOps =
+          activeOperations.length + failedOperations.filter((op) => !activeIds.has(op.id)).length;
+        if (totalOps === 0 || transferSnapshot?.bleLinkUi) return null;
+        return (
+          <div style={{ padding: '4px 16px' }}>
+            <button
+              type="button"
+              className="mf-btn mf-btn-tonal mf-btn-sm"
+              data-testid="active-operations-pill"
+              onClick={() => setModals((m) => ({ ...m, activeOperationsOpen: true }))}
+            >
+              {t('active_operations')} ({totalOps})
+            </button>
+          </div>
+        );
+      })()}
 
       {/* 3-Tab Material Navigation Bar */}
       <nav className="mf-navbar" aria-label="Main navigation" data-testid="bottom-nav">
@@ -346,6 +355,13 @@ function MiniFileShell() {
       <NomediaOverviewDialog
         open={modals.nomediaOverviewOpen}
         onClose={() => setModals((m) => ({ ...m, nomediaOverviewOpen: false }))}
+      />
+      <ServerDialog
+        open={Boolean(modals.serverDialog)}
+        editing={modals.serverDialog?.editing ?? null}
+        {...(modals.serverDialog?.reauthMode ? { reauthMode: true } : {})}
+        {...(modals.serverDialog?.pcsRequest ? { pcsRequest: modals.serverDialog.pcsRequest } : {})}
+        onClose={() => setModals((m) => ({ ...m, serverDialog: null }))}
       />
 
       {snackbar && (

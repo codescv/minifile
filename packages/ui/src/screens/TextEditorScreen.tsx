@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   displayNameOfVfsPath,
   extensionOf,
   formatBytes,
   parentOfVfsPath,
+  splitBaseAndExtension,
   type BomKind,
   type LineEndingKind,
   type VfsPathString,
@@ -15,10 +16,16 @@ import {
   SaveIcon,
   SearchIcon,
   UndoIcon,
+  WarningIcon,
 } from '../components/Icons.js';
 import { ModalDialog, OverflowMenu, TopAppBar } from '../components/Primitives.js';
 
 const CHARSETS = ['UTF-8', 'UTF-16LE', 'UTF-16BE', 'ISO-8859-1', 'windows-1252', 'GBK', 'Shift_JIS'] as const;
+
+function defaultCopyFileName(fileName: string): string {
+  const { base, ext } = splitBaseAndExtension(fileName);
+  return `${base} (copy)${ext}`;
+}
 
 export function TextEditorScreen({
   path,
@@ -27,7 +34,15 @@ export function TextEditorScreen({
   path: VfsPathString;
   onClose: () => void;
 }) {
-  const { platform, settings, updateSettings, registerBackInterceptor, showSnackbar, t } = useApp();
+  const {
+    platform,
+    settings,
+    updateSettings,
+    registerBackInterceptor,
+    showSnackbar,
+    handleBridgeError,
+    t,
+  } = useApp();
 
   const [text, setText] = useState('');
   const [originalText, setOriginalText] = useState('');
@@ -40,7 +55,9 @@ export function TextEditorScreen({
   const [canWrite, setCanWrite] = useState(true);
   const [viewerMode, setViewerMode] = useState(false);
   const [hardViewerOnly, setHardViewerOnly] = useState(false);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -50,45 +67,69 @@ export function TextEditorScreen({
   const [saveAsName, setSaveAsName] = useState(displayNameOfVfsPath(path));
   const [unsavedDialogOpen, setUnsavedDialogOpen] = useState(false);
 
-  const loadFile = async (overrideCharset?: string) => {
-    setLoading(true);
-    try {
-      const res = await platform.vfs.readTextFile({
-        path,
-        ...(overrideCharset ? { overrideCharset } : {}),
-      });
-      let content = res.text ?? '';
-      let isLargeStream = false;
-      if (res.streamUrl) {
-        isLargeStream = true;
-        try {
+  const loadSeqRef = useRef(0);
+
+  const loadFile = useCallback(
+    async (overrideCharset?: string) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await platform.vfs.readTextFile({
+          path,
+          ...(overrideCharset ? { overrideCharset } : {}),
+        });
+        let content = res.text ?? '';
+        let isLargeStream = false;
+        if (res.streamUrl) {
+          isLargeStream = true;
           const resp = await fetch(res.streamUrl);
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} ${resp.statusText || 'Stream load failed'}`.trim());
+          }
           content = await resp.text();
-        } catch {
-          content = '';
+        }
+        if (seq !== loadSeqRef.current) return;
+        setText(content);
+        setOriginalText(content);
+        setUndoStack([]);
+        setRedoStack([]);
+        setCharset(res.charset);
+        setBom(res.bom);
+        setEol(res.eol);
+        setSizeBytes(res.sizeBytes);
+        setCanWrite(res.canWrite);
+        setHardViewerOnly(res.hardViewerOnly);
+        setTruncated(res.truncated);
+        setViewerMode(res.hardViewerOnly || isLargeStream || !res.canWrite);
+        const fileName = displayNameOfVfsPath(path);
+        setSaveAsName(
+          res.hardViewerOnly || res.truncated ? defaultCopyFileName(fileName) : fileName,
+        );
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        const info = handleBridgeError(err, { pathHint: path, silent: true });
+        setLoadError(info.message);
+        setText('');
+        setOriginalText('');
+        setUndoStack([]);
+        setRedoStack([]);
+        setViewerMode(true);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
         }
       }
-      setText(content);
-      setOriginalText(content);
-      setUndoStack([]);
-      setRedoStack([]);
-      setCharset(res.charset);
-      setBom(res.bom);
-      setEol(res.eol);
-      setSizeBytes(res.sizeBytes);
-      setCanWrite(res.canWrite);
-      setHardViewerOnly(res.hardViewerOnly);
-      setViewerMode(res.hardViewerOnly || isLargeStream || !res.canWrite);
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [path, platform, handleBridgeError],
+  );
 
   useEffect(() => {
     void loadFile();
-  }, [path]);
+  }, [loadFile]);
 
-  const dirty = text !== originalText;
+  const dirty = loadError === null && !loading && text !== originalText;
+  const actionsDisabled = loading || loadError !== null;
 
   const requestClose = () => {
     if (dirty) setUnsavedDialogOpen(true);
@@ -107,13 +148,14 @@ export function TextEditorScreen({
   }, [dirty, registerBackInterceptor]);
 
   const pushEdit = (nextText: string) => {
+    if (actionsDisabled || viewerMode) return;
     setUndoStack((s) => [...s.slice(-99), text]);
     setRedoStack([]);
     setText(nextText);
   };
 
   const handleUndo = () => {
-    if (undoStack.length === 0) return;
+    if (actionsDisabled || viewerMode || undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1]!;
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((s) => [...s, text]);
@@ -121,38 +163,62 @@ export function TextEditorScreen({
   };
 
   const handleRedo = () => {
-    if (redoStack.length === 0) return;
+    if (actionsDisabled || viewerMode || redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1]!;
     setRedoStack((s) => s.slice(0, -1));
     setUndoStack((s) => [...s, text]);
     setText(next);
   };
 
-  const handleSave = async () => {
-    if (!canWrite || viewerMode) {
-      setSaveAsOpen(true);
-      return;
-    }
-    const res = await platform.vfs.saveTextFile({ path, text, charset, eol, bom });
-    setOriginalText(text);
-    setSizeBytes(res.sizeBytes);
-    showSnackbar(`${t('save')}: ${displayNameOfVfsPath(path)}`);
+  const openSaveAsDialog = () => {
+    if (actionsDisabled) return;
+    const fileName = displayNameOfVfsPath(path);
+    setSaveAsName(hardViewerOnly || truncated ? defaultCopyFileName(fileName) : fileName);
+    setSaveAsOpen(true);
   };
 
-  const handleSaveAs = async () => {
+  const handleSave = async (): Promise<boolean> => {
+    if (actionsDisabled) return false;
+    if (!canWrite || viewerMode) {
+      openSaveAsDialog();
+      return false;
+    }
+    try {
+      const res = await platform.vfs.saveTextFile({ path, text, charset, eol, bom });
+      setOriginalText(text);
+      setSizeBytes(res.sizeBytes);
+      showSnackbar(`${t('save')}: ${displayNameOfVfsPath(path)}`);
+      return true;
+    } catch (err) {
+      handleBridgeError(err, { pathHint: path });
+      return false;
+    }
+  };
+
+  const handleSaveAs = async (): Promise<boolean> => {
+    if (actionsDisabled) return false;
     const destDir = parentOfVfsPath(path) ?? 'file:///';
-    const res = await platform.vfs.saveTextFileAs({
-      destDir,
-      fileName: saveAsName.trim() || displayNameOfVfsPath(path),
-      text,
-      charset,
-      eol,
-      bom,
-    });
-    setOriginalText(text);
-    setSizeBytes(res.sizeBytes);
-    setSaveAsOpen(false);
-    showSnackbar(`${t('save')}: ${saveAsName.trim()}`);
+    const fileName = displayNameOfVfsPath(path);
+    const chosenName =
+      saveAsName.trim() || (hardViewerOnly || truncated ? defaultCopyFileName(fileName) : fileName);
+    try {
+      const res = await platform.vfs.saveTextFileAs({
+        destDir,
+        fileName: chosenName,
+        text,
+        charset,
+        eol,
+        bom,
+      });
+      setOriginalText(text);
+      setSizeBytes(res.sizeBytes);
+      setSaveAsOpen(false);
+      showSnackbar(`${t('save')}: ${chosenName}`);
+      return true;
+    } catch (err) {
+      handleBridgeError(err, { pathHint: destDir });
+      return false;
+    }
   };
 
   const matchCount = useMemo(() => {
@@ -176,6 +242,7 @@ export function TextEditorScreen({
               type="button"
               className="mf-icon-btn"
               aria-label={t('find')}
+              disabled={actionsDisabled}
               onClick={() => setFindOpen((v) => !v)}
             >
               <SearchIcon />
@@ -184,7 +251,7 @@ export function TextEditorScreen({
               type="button"
               className="mf-icon-btn"
               aria-label={t('undo_action')}
-              disabled={undoStack.length === 0 || viewerMode}
+              disabled={actionsDisabled || undoStack.length === 0 || viewerMode}
               onClick={handleUndo}
             >
               <UndoIcon />
@@ -193,7 +260,7 @@ export function TextEditorScreen({
               type="button"
               className="mf-icon-btn"
               aria-label={t('redo_action')}
-              disabled={redoStack.length === 0 || viewerMode}
+              disabled={actionsDisabled || redoStack.length === 0 || viewerMode}
               onClick={handleRedo}
             >
               <RedoIcon />
@@ -203,13 +270,19 @@ export function TextEditorScreen({
               className="mf-icon-btn"
               aria-label={t('save')}
               data-testid="text-editor-save-btn"
+              disabled={actionsDisabled}
               onClick={() => void handleSave()}
             >
               <SaveIcon />
             </button>
             <OverflowMenu
               items={[
-                { id: 'save-as', label: t('save_as'), onClick: () => setSaveAsOpen(true) },
+                {
+                  id: 'save-as',
+                  label: t('save_as'),
+                  disabled: actionsDisabled,
+                  onClick: openSaveAsDialog,
+                },
                 {
                   id: 'wrap',
                   label: `${t('word_wrap')}: ${settings.editorWrap ? 'ON' : 'OFF'}`,
@@ -233,8 +306,13 @@ export function TextEditorScreen({
                   onClick: () =>
                     void updateSettings({ editorFontSp: Math.max(10, settings.editorFontSp - 2) }),
                 },
-                { id: 'encoding', label: t('encoding_and_eol'), onClick: () => setEncodingOpen(true) },
-                ...(isJson && !viewerMode
+                {
+                  id: 'encoding',
+                  label: t('encoding_and_eol'),
+                  disabled: loading,
+                  onClick: () => setEncodingOpen(true),
+                },
+                ...(isJson && !viewerMode && !actionsDisabled
                   ? [
                       {
                         id: 'pretty-json',
@@ -256,7 +334,7 @@ export function TextEditorScreen({
         }
       />
 
-      {viewerMode && (
+      {loadError === null && viewerMode && !loading && (
         <div className="mf-banner" style={{ margin: '6px 12px' }}>
           <span className="mf-flex-1">
             {sizeBytes > 2 * 1024 * 1024
@@ -267,6 +345,7 @@ export function TextEditorScreen({
             <button
               type="button"
               className="mf-btn mf-btn-tonal mf-btn-sm"
+              data-testid="text-editor-edit-anyway-btn"
               onClick={() => setViewerMode(false)}
             >
               {t('edit_anyway')}
@@ -275,7 +354,7 @@ export function TextEditorScreen({
         </div>
       )}
 
-      {findOpen && (
+      {findOpen && !actionsDisabled && (
         <div className="mf-card-padded mf-flex-col" style={{ background: 'var(--mf-surface-container)' }}>
           <div className="mf-flex-row">
             <input
@@ -331,36 +410,53 @@ export function TextEditorScreen({
         </div>
       )}
 
-      <div className="mf-editor-wrap">
-        {settings.editorLineNumbers && (
-          <div
-            className="mf-editor-gutter"
-            aria-hidden="true"
-            style={{ fontSize: `${settings.editorFontSp}px`, lineHeight: 1.5 }}
+      {loadError !== null ? (
+        <div className="mf-empty mf-flex-1" data-testid="text-editor-load-error">
+          <WarningIcon size={40} />
+          <h3 className="mf-empty-title">{t('load_failed')}</h3>
+          <span className="mf-text-error">{loadError}</span>
+          <button
+            type="button"
+            className="mf-btn mf-btn-primary"
+            data-testid="text-editor-retry-btn"
+            onClick={() => void loadFile()}
           >
-            {lines.map((_, i) => (
-              <div key={i}>{i + 1}</div>
-            ))}
-          </div>
-        )}
-        <textarea
-          className="mf-editor-textarea"
-          aria-label={displayNameOfVfsPath(path)}
-          data-testid="text-editor-textarea"
-          readOnly={viewerMode || loading}
-          value={loading ? '' : text}
-          onChange={(e) => pushEdit(e.target.value)}
-          style={{
-            fontSize: `${settings.editorFontSp}px`,
-            whiteSpace: settings.editorWrap ? 'pre-wrap' : 'pre',
-          }}
-        />
-      </div>
+            {t('retry')}
+          </button>
+        </div>
+      ) : (
+        <div className="mf-editor-wrap">
+          {settings.editorLineNumbers && (
+            <div
+              className="mf-editor-gutter"
+              aria-hidden="true"
+              style={{ fontSize: `${settings.editorFontSp}px`, lineHeight: 1.5 }}
+            >
+              {lines.map((_, i) => (
+                <div key={i}>{i + 1}</div>
+              ))}
+            </div>
+          )}
+          <textarea
+            className="mf-editor-textarea"
+            aria-label={displayNameOfVfsPath(path)}
+            data-testid="text-editor-textarea"
+            readOnly={viewerMode || loading}
+            value={loading ? '' : text}
+            onChange={(e) => pushEdit(e.target.value)}
+            style={{
+              fontSize: `${settings.editorFontSp}px`,
+              whiteSpace: settings.editorWrap ? 'pre-wrap' : 'pre',
+            }}
+          />
+        </div>
+      )}
 
       <div className="mf-editor-status">
         <button
           type="button"
           className="mf-btn mf-btn-text mf-btn-sm"
+          disabled={loading}
           onClick={() => setEncodingOpen(true)}
         >
           {charset}
@@ -406,12 +502,18 @@ export function TextEditorScreen({
         open={saveAsOpen}
         title={t('save_as')}
         onClose={() => setSaveAsOpen(false)}
+        testId="text-editor-save-as-dialog"
         footer={
           <>
             <button type="button" className="mf-btn mf-btn-text" onClick={() => setSaveAsOpen(false)}>
               {t('cancel')}
             </button>
-            <button type="button" className="mf-btn mf-btn-primary" onClick={() => void handleSaveAs()}>
+            <button
+              type="button"
+              className="mf-btn mf-btn-primary"
+              disabled={actionsDisabled}
+              onClick={() => void handleSaveAs()}
+            >
               {t('save')}
             </button>
           </>
@@ -419,6 +521,7 @@ export function TextEditorScreen({
       >
         <input
           className="mf-input"
+          data-testid="text-editor-save-as-input"
           value={saveAsName}
           onChange={(e) => setSaveAsName(e.target.value)}
         />
@@ -447,9 +550,11 @@ export function TextEditorScreen({
               type="button"
               className="mf-btn mf-btn-primary"
               onClick={async () => {
-                await handleSave();
-                setUnsavedDialogOpen(false);
-                onClose();
+                const ok = await handleSave();
+                if (ok) {
+                  setUnsavedDialogOpen(false);
+                  onClose();
+                }
               }}
             >
               {t('save')}

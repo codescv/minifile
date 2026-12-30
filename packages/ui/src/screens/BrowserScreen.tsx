@@ -7,7 +7,7 @@ import {
   type VfsNodeDto,
   type VfsPathString,
 } from '@minifile/platform';
-import { useApp } from '../app/AppContext.js';
+import { useApp, type BridgeErrorSummary } from '../app/AppContext.js';
 import { BreadcrumbBar } from '../components/BreadcrumbBar.js';
 import { ClipboardBar } from '../components/ClipboardBar.js';
 import {
@@ -29,6 +29,7 @@ import {
   PlusIcon,
   SearchIcon,
   SortIcon,
+  WarningIcon,
 } from '../components/Icons.js';
 import { OverflowMenu, TopAppBar, type DropdownMenuItemDef } from '../components/Primitives.js';
 import { SelectionBottomBar, SelectionTopBar } from '../components/SelectionBars.js';
@@ -57,6 +58,9 @@ export function BrowserScreen() {
     putClipboard,
     clearClipboard,
     showSnackbar,
+    handleBridgeError,
+    openServerReauth,
+    openICloudPcsDialog,
     t,
   } = useApp();
 
@@ -70,6 +74,7 @@ export function BrowserScreen() {
   const [isMediaCandidate, setIsMediaCandidate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<BridgeErrorSummary | null>(null);
 
   // Recursive search state (R2-4 batched `searchHits`)
   const [recursiveSearch, setRecursiveSearch] = useState(false);
@@ -88,10 +93,29 @@ export function BrowserScreen() {
 
   const lastAnchorIndexRef = useRef<number | null>(null);
   const prevSnapshotRef = useRef<string | null>(null);
+  const latestReqSeqRef = useRef(0);
+  const lastLoadedDirRef = useRef<VfsPathString | null>(null);
 
   const loadDirectory = useCallback(async () => {
+    const seq = ++latestReqSeqRef.current;
+    const isDirChange = lastLoadedDirRef.current !== currentDir;
+    lastLoadedDirRef.current = currentDir;
+
     setLoading(true);
-    const reqId = `dir-${Date.now()}`;
+    setLoadError(null);
+    if (isDirChange) {
+      // P0-8: Clear previous folder's rows immediately on path change so stale items never stay visible
+      setItems([]);
+      setDirNode(null);
+      setSnapshotId(null);
+      setTotalCount(0);
+      setHasMore(false);
+      setIsReadOnly(false);
+      setIsMediaCandidate(false);
+      lastAnchorIndexRef.current = null;
+    }
+
+    const reqId = `dir-${seq}`;
     try {
       const res = await platform.vfs.listDirectory({
         path: currentDir,
@@ -104,6 +128,13 @@ export function BrowserScreen() {
         offset: 0,
         requestId: reqId,
       });
+
+      // P0-8: Drop stale responses from earlier slower requests
+      if (seq !== latestReqSeqRef.current) {
+        void platform.vfs.releaseDirectorySnapshot({ snapshotId: res.snapshotId }).catch(() => {});
+        return;
+      }
+
       if (prevSnapshotRef.current && prevSnapshotRef.current !== res.snapshotId) {
         void platform.vfs.releaseDirectorySnapshot({ snapshotId: prevSnapshotRef.current }).catch(() => {});
       }
@@ -115,11 +146,22 @@ export function BrowserScreen() {
       setHasMore(res.hasMore);
       setIsReadOnly(res.isReadOnly);
       setIsMediaCandidate(res.isMediaRootCandidate);
+      setLoadError(null);
       if (res.resolvedLens === 'GALLERY' && nav.lens !== 'GALLERY' && !nav.searchActive) {
         setLens('GALLERY');
       }
+    } catch (err) {
+      if (seq !== latestReqSeqRef.current) return;
+      setItems([]);
+      setDirNode(null);
+      setTotalCount(0);
+      setHasMore(false);
+      const summary = handleBridgeError(err, { pathHint: currentDir, silent: true });
+      setLoadError(summary);
     } finally {
-      setLoading(false);
+      if (seq === latestReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     platform,
@@ -130,6 +172,7 @@ export function BrowserScreen() {
     nav.searchActive,
     nav.searchQuery,
     directoryEpoch,
+    handleBridgeError,
   ]);
 
   useEffect(() => {
@@ -175,8 +218,11 @@ export function BrowserScreen() {
         maxDepth: 12,
         requestId: reqId,
       })
-      .catch(() => {
-        if (active) setSearching(false);
+      .catch((err) => {
+        if (active) {
+          setSearching(false);
+          handleBridgeError(err, { pathHint: currentDir });
+        }
       });
 
     return () => {
@@ -185,7 +231,15 @@ export function BrowserScreen() {
       void hHits.then((h) => h.remove());
       void hDone.then((h) => h.remove());
     };
-  }, [nav.searchActive, recursiveSearch, nav.searchQuery, currentDir, settings.showHidden, platform]);
+  }, [
+    nav.searchActive,
+    recursiveSearch,
+    nav.searchQuery,
+    currentDir,
+    settings.showHidden,
+    platform,
+    handleBridgeError,
+  ]);
 
   const loadMorePage = async () => {
     if (!snapshotId || !hasMore || loadingMore) return;
@@ -199,53 +253,11 @@ export function BrowserScreen() {
       setItems((prev) => [...prev, ...res.items]);
       setTotalCount(res.totalCount);
       setHasMore(res.hasMore);
+    } catch (err) {
+      handleBridgeError(err, { pathHint: currentDir });
     } finally {
       setLoadingMore(false);
     }
-  };
-
-  const handleSelectAll = async () => {
-    if (snapshotId && totalCount > items.length) {
-      const { paths } = await platform.vfs.getSnapshotPaths({
-        snapshotId,
-        ranges: [{ start: 0, end: totalCount }],
-      });
-      setSelection(paths);
-    } else {
-      setSelection(displayedNodes.map((n) => n.path));
-    }
-  };
-
-  const handleInvertSelection = async () => {
-    let allPaths: VfsPathString[];
-    if (snapshotId && totalCount > items.length) {
-      const res = await platform.vfs.getSnapshotPaths({
-        snapshotId,
-        ranges: [{ start: 0, end: totalCount }],
-      });
-      allPaths = res.paths;
-    } else {
-      allPaths = displayedNodes.map((n) => n.path);
-    }
-    const inverted = allPaths.filter((p) => !nav.selectedPaths.has(p));
-    setSelection(inverted);
-  };
-
-  const handleToggleItemSelect = async (idx: number, path: VfsPathString, shiftKey: boolean) => {
-    if (shiftKey && lastAnchorIndexRef.current !== null && snapshotId) {
-      const start = Math.min(lastAnchorIndexRef.current, idx);
-      const end = Math.max(lastAnchorIndexRef.current, idx) + 1;
-      const { paths } = await platform.vfs.getSnapshotPaths({
-        snapshotId,
-        ranges: [{ start, end }],
-      });
-      const merged = new Set(nav.selectedPaths);
-      for (const p of paths) merged.add(p);
-      setSelection(merged);
-      return;
-    }
-    lastAnchorIndexRef.current = idx;
-    toggleSelect(path);
   };
 
   const displayedNodes = useMemo(
@@ -253,9 +265,87 @@ export function BrowserScreen() {
     [recursiveSearch, nav.searchActive, nav.searchQuery, searchHits, items],
   );
 
+  const handleSelectAll = async () => {
+    try {
+      if (snapshotId && totalCount > items.length) {
+        const { paths } = await platform.vfs.getSnapshotPaths({
+          snapshotId,
+          ranges: [{ start: 0, end: totalCount }],
+        });
+        setSelection(paths);
+      } else {
+        setSelection(displayedNodes.map((n) => n.path));
+      }
+    } catch (err) {
+      handleBridgeError(err, { pathHint: currentDir });
+    }
+  };
+
+  const handleInvertSelection = async () => {
+    try {
+      let allPaths: VfsPathString[];
+      if (snapshotId && totalCount > items.length) {
+        const res = await platform.vfs.getSnapshotPaths({
+          snapshotId,
+          ranges: [{ start: 0, end: totalCount }],
+        });
+        allPaths = res.paths;
+      } else {
+        allPaths = displayedNodes.map((n) => n.path);
+      }
+      const inverted = allPaths.filter((p) => !nav.selectedPaths.has(p));
+      setSelection(inverted);
+    } catch (err) {
+      handleBridgeError(err, { pathHint: currentDir });
+    }
+  };
+
+  const handleToggleItemSelect = async (idx: number, path: VfsPathString, shiftKey: boolean) => {
+    if (shiftKey && lastAnchorIndexRef.current !== null && snapshotId) {
+      try {
+        const start = Math.min(lastAnchorIndexRef.current, idx);
+        const end = Math.max(lastAnchorIndexRef.current, idx) + 1;
+        const { paths } = await platform.vfs.getSnapshotPaths({
+          snapshotId,
+          ranges: [{ start, end }],
+        });
+        const merged = new Set(nav.selectedPaths);
+        for (const p of paths) merged.add(p);
+        setSelection(merged);
+        return;
+      } catch (err) {
+        handleBridgeError(err, { pathHint: currentDir });
+      }
+    }
+    lastAnchorIndexRef.current = idx;
+    toggleSelect(path);
+  };
+
   const mediaSiblings = useMemo(
     () => displayedNodes.filter((n) => isImageOrVideoNode(n)),
     [displayedNodes],
+  );
+
+  // P1-24: Memoize folder gallery scope & callback so selection toggles never reopen the gallery scope
+  const folderGalleryScope = useMemo(
+    () => ({ kind: 'FOLDER' as const, dir: currentDir, includeSubtree: true }),
+    [currentDir],
+  );
+
+  const handleSwitchToFiles = useCallback(
+    async (alwaysFiles: boolean) => {
+      try {
+        await platform.gallery.setFolderLensOverride({
+          dir: currentDir,
+          lens: 'FILES',
+          ...(alwaysFiles ? { alwaysFiles: true } : {}),
+        });
+        setLens('FILES');
+      } catch (err) {
+        handleBridgeError(err, { pathHint: currentDir });
+      }
+    },
+    [platform, currentDir, setLens, handleBridgeError],
   );
 
   const favPathSet = useMemo(() => new Set(favorites.map((f) => f.path)), [favorites]);
@@ -266,17 +356,10 @@ export function BrowserScreen() {
   if (nav.lens === 'GALLERY' && !nav.searchActive) {
     return (
       <GalleryScreen
-        scope={{ kind: 'FOLDER', dir: currentDir, includeSubtree: true }}
+        scope={folderGalleryScope}
         title={displayNameOfVfsPath(currentDir)}
         canSwitchToFiles
-        onSwitchToFiles={async (alwaysFiles) => {
-          await platform.gallery.setFolderLensOverride({
-            dir: currentDir,
-            lens: 'FILES',
-            ...(alwaysFiles ? { alwaysFiles: true } : {}),
-          });
-          setLens('FILES');
-        }}
+        onSwitchToFiles={handleSwitchToFiles}
         onBack={navigateUp}
       />
     );
@@ -296,7 +379,10 @@ export function BrowserScreen() {
         {
           id: 'open-with',
           label: t('open_with'),
-          onClick: () => void platform.vfs.openExternally({ path: node.path, chooser: true }),
+          onClick: () =>
+            void platform.vfs
+              .openExternally({ path: node.path, chooser: true })
+              .catch((err) => handleBridgeError(err, { pathHint: node.path })),
         },
         {
           id: 'open-text',
@@ -306,6 +392,7 @@ export function BrowserScreen() {
       );
     }
     out.push(
+      { id: 'select', label: t('select'), onClick: () => toggleSelect(node.path) },
       { id: 'copy', label: t('copy'), onClick: () => putClipboard([node.path], 'COPY') },
       { id: 'cut', label: t('cut'), disabled: !node.canWrite, onClick: () => putClipboard([node.path], 'MOVE') },
       {
@@ -337,10 +424,14 @@ export function BrowserScreen() {
         id: 'fav',
         label: favPathSet.has(node.path) ? t('remove_from_favorites') : t('add_to_favorites'),
         onClick: async () => {
-          const existing = favorites.find((f) => f.path === node.path);
-          if (existing) await platform.vfs.removeFavorite({ id: existing.id });
-          else await platform.vfs.addFavorite({ name: node.name, path: node.path, isDirectory: node.isDirectory });
-          await refreshFavorites();
+          try {
+            const existing = favorites.find((f) => f.path === node.path);
+            if (existing) await platform.vfs.removeFavorite({ id: existing.id });
+            else await platform.vfs.addFavorite({ name: node.name, path: node.path, isDirectory: node.isDirectory });
+            await refreshFavorites();
+          } catch (err) {
+            handleBridgeError(err, { pathHint: node.path });
+          }
         },
       },
     );
@@ -348,7 +439,10 @@ export function BrowserScreen() {
       out.push({
         id: 'nomedia',
         label: node.hasNomedia ? t('unhide') : t('hide_from_gallery'),
-        onClick: () => void platform.vfs.toggleNomedia({ dir: node.path, hidden: !node.hasNomedia }),
+        onClick: () =>
+          void platform.vfs
+            .toggleNomedia({ dir: node.path, hidden: !node.hasNomedia })
+            .catch((err) => handleBridgeError(err, { pathHint: node.path })),
       });
     }
     out.push(
@@ -369,28 +463,40 @@ export function BrowserScreen() {
   };
 
   const overflowMenuItems: DropdownMenuItemDef[] = [
+    {
+      id: 'select-items',
+      label: t('select_items'),
+      disabled: displayedNodes.length === 0,
+      onClick: () => {
+        if (displayedNodes[0]) toggleSelect(displayedNodes[0].path);
+      },
+    },
+    { id: 'select-all', label: t('select_all'), disabled: displayedNodes.length === 0, onClick: () => void handleSelectAll() },
     { id: 'sort', label: t('sort_and_view'), onClick: () => setSortSheetOpen(true) },
     {
       id: 'hidden',
       label: `${t('show_hidden_files')}: ${settings.showHidden ? 'ON' : 'OFF'}`,
       onClick: () => void updateSettings({ showHidden: !settings.showHidden }),
     },
-    { id: 'select-all', label: t('select_all'), onClick: () => void handleSelectAll() },
     { id: 'new-folder', label: t('new_folder'), disabled: isReadOnly, onClick: () => setNewFolderOpen(true) },
     { id: 'new-file', label: t('new_file'), disabled: isReadOnly, onClick: () => setNewFileOpen(true) },
     {
       id: 'fav-dir',
       label: isCurrentFav ? t('remove_from_favorites') : t('add_to_favorites'),
       onClick: async () => {
-        const existing = favorites.find((f) => f.path === currentDir);
-        if (existing) await platform.vfs.removeFavorite({ id: existing.id });
-        else
-          await platform.vfs.addFavorite({
-            name: displayNameOfVfsPath(currentDir),
-            path: currentDir,
-            isDirectory: true,
-          });
-        await refreshFavorites();
+        try {
+          const existing = favorites.find((f) => f.path === currentDir);
+          if (existing) await platform.vfs.removeFavorite({ id: existing.id });
+          else
+            await platform.vfs.addFavorite({
+              name: displayNameOfVfsPath(currentDir),
+              path: currentDir,
+              isDirectory: true,
+            });
+          await refreshFavorites();
+        } catch (err) {
+          handleBridgeError(err, { pathHint: currentDir });
+        }
       },
     },
     ...(capabilities.hasNomediaTools && dirNode
@@ -399,7 +505,9 @@ export function BrowserScreen() {
             id: 'nomedia-dir',
             label: dirNode.hasNomedia ? t('unhide') : t('hide_from_gallery'),
             onClick: () =>
-              void platform.vfs.toggleNomedia({ dir: currentDir, hidden: !dirNode.hasNomedia }),
+              void platform.vfs
+                .toggleNomedia({ dir: currentDir, hidden: !dirNode.hasNomedia })
+                .catch((err) => handleBridgeError(err, { pathHint: currentDir })),
           },
         ]
       : []),
@@ -519,11 +627,15 @@ export function BrowserScreen() {
                   className="mf-icon-btn"
                   aria-label={t('view_as_gallery')}
                   onClick={async () => {
-                    await platform.gallery.setFolderLensOverride({
-                      dir: currentDir,
-                      lens: 'GALLERY',
-                    });
-                    setLens('GALLERY');
+                    try {
+                      await platform.gallery.setFolderLensOverride({
+                        dir: currentDir,
+                        lens: 'GALLERY',
+                      });
+                      setLens('GALLERY');
+                    } catch (err) {
+                      handleBridgeError(err, { pathHint: currentDir });
+                    }
                   }}
                 >
                   <GalleryIcon />
@@ -588,7 +700,43 @@ export function BrowserScreen() {
           }
         }}
       >
-        {loading && displayedNodes.length === 0 ? (
+        {loadError ? (
+          <div className="mf-empty" data-testid="browser-load-error">
+            <WarningIcon size={40} />
+            <h3 className="mf-empty-title">{t('load_failed')}</h3>
+            <span className="mf-text-error">{loadError.message}</span>
+            <div className="mf-flex-row">
+              <button
+                type="button"
+                className="mf-btn mf-btn-primary"
+                data-testid="browser-retry-btn"
+                onClick={() => void loadDirectory()}
+              >
+                {t('retry')}
+              </button>
+              {loadError.authServerId && (
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-tonal"
+                  data-testid="browser-reauth-btn"
+                  onClick={() => openServerReauth(loadError.authServerId, currentDir)}
+                >
+                  {t('reauthenticate')}
+                </button>
+              )}
+              {loadError.pcsRequest && (
+                <button
+                  type="button"
+                  className="mf-btn mf-btn-tonal"
+                  data-testid="browser-pcs-btn"
+                  onClick={() => openICloudPcsDialog(loadError.pcsRequest!)}
+                >
+                  {t('icloud_approve_pcs')}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : loading && displayedNodes.length === 0 ? (
           <div className="mf-empty">{t('refresh')}…</div>
         ) : displayedNodes.length === 0 ? (
           <div className="mf-empty">
@@ -611,14 +759,18 @@ export function BrowserScreen() {
                 showThumbnails={settings.showThumbnails}
                 selectionMode={selectionMode}
                 menuItems={buildRowMenu(node)}
-                onClick={() => void openNode(node, mediaSiblings)}
+                onClick={() =>
+                  void openNode(node, mediaSiblings).catch((err) =>
+                    handleBridgeError(err, { pathHint: node.path }),
+                  )
+                }
                 onToggleSelect={(shift) => void handleToggleItemSelect(idx, node.path, shift)}
               />
             ))}
           </div>
         )}
 
-        {hasMore && !recursiveSearch && (
+        {hasMore && !recursiveSearch && !loadError && (
           <div className="mf-card-padded mf-flex-row">
             <button
               type="button"
@@ -632,7 +784,7 @@ export function BrowserScreen() {
         )}
       </div>
 
-      {!selectionMode && !isReadOnly && (
+      {!selectionMode && !isReadOnly && !loadError && (
         <div className="mf-fab-wrap">
           {fabOpen && (
             <div className="mf-fab-menu">
@@ -662,8 +814,12 @@ export function BrowserScreen() {
                   className="mf-menu-item"
                   onClick={async () => {
                     setFabOpen(false);
-                    const res = await platform.vfs.importFilesToDir({ destDir: currentDir });
-                    showSnackbar(`${t('import_files')}: ${res.importedCount}`);
+                    try {
+                      const res = await platform.vfs.importFilesToDir({ destDir: currentDir });
+                      showSnackbar(`${t('import_files')}: ${res.importedCount}`);
+                    } catch (err) {
+                      handleBridgeError(err, { pathHint: currentDir });
+                    }
                   }}
                 >
                   {t('import_files')}
@@ -689,7 +845,11 @@ export function BrowserScreen() {
           onCut={() => putClipboard(selectedArray, 'MOVE')}
           onDelete={() => setDeleteTargets(selectedArray)}
           onSend={() => setModals((m) => ({ ...m, sendToDevicePaths: selectedArray }))}
-          onShare={() => void platform.vfs.shareItems({ paths: selectedArray })}
+          onShare={() =>
+            void platform.vfs
+              .shareItems({ paths: selectedArray })
+              .catch((err) => handleBridgeError(err, { pathHint: currentDir }))
+          }
           moreItems={selectionMoreItems}
         />
       ) : (
@@ -699,12 +859,16 @@ export function BrowserScreen() {
             canPasteHere={!isReadOnly}
             disabledPasteReason={t('read_only_folder')}
             onPasteHere={async () => {
-              await platform.vfs.transfer({
-                items: [...nav.clipboard!.items],
-                destDir: currentDir,
-                mode: nav.clipboard!.mode,
-              });
-              clearClipboard();
+              try {
+                await platform.vfs.transfer({
+                  items: [...nav.clipboard!.items],
+                  destDir: currentDir,
+                  mode: nav.clipboard!.mode,
+                });
+                clearClipboard();
+              } catch (err) {
+                handleBridgeError(err, { pathHint: currentDir });
+              }
             }}
             onPickFavorite={() =>
               setModals((m) => ({
@@ -769,13 +933,17 @@ export function BrowserScreen() {
         onClose={() => setCompressTargets(null)}
         onConfirm={async (archiveName, level) => {
           if (!compressTargets) return;
-          await platform.vfs.compressToZip({
-            items: compressTargets,
-            destDir: currentDir,
-            archiveName,
-            level,
-          });
-          clearSelection();
+          try {
+            await platform.vfs.compressToZip({
+              items: compressTargets,
+              destDir: currentDir,
+              archiveName,
+              level,
+            });
+            clearSelection();
+          } catch (err) {
+            handleBridgeError(err, { pathHint: currentDir });
+          }
         }}
       />
 
@@ -795,11 +963,15 @@ export function BrowserScreen() {
         onClose={() => setWorkspaceExportNode(null)}
         onExport={async (fmt) => {
           if (!workspaceExportNode) return;
-          await platform.vfs.exportRemoteDocument({
-            path: workspaceExportNode.path,
-            formatId: fmt.id,
-            destDir: currentDir,
-          });
+          try {
+            await platform.vfs.exportRemoteDocument({
+              path: workspaceExportNode.path,
+              formatId: fmt.id,
+              destDir: currentDir,
+            });
+          } catch (err) {
+            handleBridgeError(err, { pathHint: workspaceExportNode.path });
+          }
         }}
       />
     </div>

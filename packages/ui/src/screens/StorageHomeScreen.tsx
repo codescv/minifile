@@ -3,7 +3,6 @@ import {
   formatBytes,
   joinVfsChild,
   type FavoriteDto,
-  type ServerBookmarkDto,
   type VolumeDto,
 } from '@minifile/platform';
 import { useApp } from '../app/AppContext.js';
@@ -27,7 +26,6 @@ import {
 } from '../components/Icons.js';
 import { OverflowMenu, TopAppBar } from '../components/Primitives.js';
 import { RecentMediaStrip } from '../components/RecentMediaStrip.js';
-import { ServerDialog } from '../components/ServerDialogs.js';
 
 function VolumeIcon({ kind }: { kind: VolumeDto['kind'] }) {
   switch (kind) {
@@ -67,11 +65,10 @@ export function StorageHomeScreen() {
     refreshVolumes,
     clearClipboard,
     showSnackbar,
+    handleBridgeError,
     t,
   } = useApp();
 
-  const [serverDialogOpen, setServerDialogOpen] = useState(false);
-  const [editingServer, setEditingServer] = useState<ServerBookmarkDto | null>(null);
   const [renamingFav, setRenamingFav] = useState<FavoriteDto | null>(null);
 
   const isIos = capabilities.platform === 'ios';
@@ -250,8 +247,7 @@ export function StorageHomeScreen() {
               className="mf-btn mf-btn-text mf-btn-sm"
               data-testid="add-server-btn"
               onClick={() => {
-                setEditingServer(null);
-                setServerDialogOpen(true);
+                setModals((m) => ({ ...m, serverDialog: { editing: null } }));
               }}
             >
               <PlusIcon size={15} />
@@ -304,10 +300,23 @@ export function StorageHomeScreen() {
                             id: 'edit',
                             label: t('edit'),
                             onClick: () => {
-                              setEditingServer(srv);
-                              setServerDialogOpen(true);
+                              setModals((m) => ({ ...m, serverDialog: { editing: srv } }));
                             },
                           },
+                          ...(srv.kind !== 'ftp'
+                            ? [
+                                {
+                                  id: 'reauth',
+                                  label: t('reauthenticate'),
+                                  onClick: () => {
+                                    setModals((m) => ({
+                                      ...m,
+                                      serverDialog: { editing: srv, reauthMode: true },
+                                    }));
+                                  },
+                                },
+                              ]
+                            : []),
                           {
                             id: 'remove',
                             label: t('remove_server'),
@@ -315,7 +324,8 @@ export function StorageHomeScreen() {
                             onClick: () => {
                               void platform.vfs
                                 .removeServer({ kind: srv.kind, id: srv.id })
-                                .then(refreshServers);
+                                .then(refreshServers)
+                                .catch((err) => handleBridgeError(err));
                             },
                           },
                         ]}
@@ -364,8 +374,7 @@ export function StorageHomeScreen() {
                   type="button"
                   className="mf-chip"
                   onClick={() => {
-                    setEditingServer(null);
-                    setServerDialogOpen(true);
+                    setModals((m) => ({ ...m, serverDialog: { editing: null } }));
                   }}
                 >
                   <ServerIcon size={16} />
@@ -524,12 +533,6 @@ export function StorageHomeScreen() {
           onClear={clearClipboard}
         />
       )}
-
-      <ServerDialog
-        open={serverDialogOpen}
-        editing={editingServer}
-        onClose={() => setServerDialogOpen(false)}
-      />
 
       <RenameDialog
         open={Boolean(renamingFav)}

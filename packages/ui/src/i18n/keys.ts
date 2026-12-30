@@ -472,6 +472,22 @@ export const I18N_KEYS = [
   'install_update',
   'update_auto_check',
   'update_include_pre',
+  'prev',
+  'next',
+  'load_failed',
+  'select_items',
+  'albums',
+  'cut_start',
+  'cut_end',
+  'apk_downloading',
+  'apk_verifying',
+  'apk_update_failed',
+  'cancel_download',
+  'auth_expired_prompt',
+  'icloud_pcs_prompt',
+  'reauth_mode_hint',
+  'operation_failed',
+  'share_root_desc',
 ] as const;
 
 export type I18nKey = (typeof I18N_KEYS)[number];

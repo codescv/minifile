@@ -21,6 +21,7 @@ export * from './ota-pubkey.js';
 export * from './stream-urls.js';
 export * from './qr-svg.js';
 export * from './formatters.js';
+export * from './crop-math.js';
 export * from './capacitor/cap-plugins.js';
 export * from './capacitor/cap-platform.js';
 export * from './mock/mock-platform.js';

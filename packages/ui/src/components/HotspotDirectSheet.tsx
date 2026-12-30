@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../app/AppContext.js';
+import { extractBridgeErrorInfo, useApp } from '../app/AppContext.js';
 import { CopyIcon, HotspotIcon, SmartphoneIcon, VisibilityIcon, VisibilityOffIcon } from './Icons.js';
 import { BottomSheet, SwitchControl } from './Primitives.js';
 import { QrCodeSvg } from './QrCodeSvg.js';
 
 export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { platform, capabilities, transferSnapshot, showSnackbar, t } = useApp();
+  const { platform, capabilities, transferSnapshot, showSnackbar, handleBridgeError, t } = useApp();
   const [filesOnlyQr, setFilesOnlyQr] = useState(false);
   const [qrTab, setQrTab] = useState<'WIFI' | 'FILES' | 'BROWSER'>('WIFI');
   // Pull-only password state: ALWAYS cleared on unmount / sheet close!
@@ -14,6 +14,8 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
   const [iosSsid, setIosSsid] = useState('');
   const [iosPassDraft, setIosPassDraft] = useState('');
   const [credError, setCredError] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
 
   const hotspot = transferSnapshot?.hotspot;
 
@@ -22,6 +24,8 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
       setRevealedPassword(null);
       setIosPassDraft('');
       setCredError(null);
+      setStartError(null);
+      setStarting(false);
       return;
     }
     setIosSsid(hotspot?.savedSsidOverride ?? '');
@@ -42,32 +46,71 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
       setRevealedPassword(null);
       return;
     }
-    const res = await platform.transfer.revealHotspotPassword({ source: 'HOST' });
-    setRevealedPassword(res.password ?? '');
+    try {
+      const res = await platform.transfer.revealHotspotPassword({ source: 'HOST' });
+      setRevealedPassword(res.password ?? '');
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   const handleStart = async () => {
-    await platform.transfer.startHotspotDirect({ filesOnlyQr });
+    setStartError(null);
+    setStarting(true);
+    try {
+      // P1-15: Request Android Nearby/Hotspot permissions before starting LOHS hotspot if needed
+      if (
+        capabilities.hasAndroidLohsHotspot &&
+        transferSnapshot &&
+        transferSnapshot.bleAvailability !== 'READY' &&
+        transferSnapshot.bleAvailability !== 'UNSUPPORTED'
+      ) {
+        const permRes = await platform.transfer.requestNearbyPermissions();
+        if (permRes.bleAvailability === 'NO_PERMISSION') {
+          const msg = 'Nearby Wi-Fi / Location permission is required to start Hotspot Direct.';
+          setStartError(msg);
+          showSnackbar(msg);
+          return;
+        }
+      }
+      await platform.transfer.startHotspotDirect({ filesOnlyQr });
+    } catch (err) {
+      const info = extractBridgeErrorInfo(err);
+      setStartError(info.message);
+      handleBridgeError(err);
+    } finally {
+      setStarting(false);
+    }
   };
 
   const handleStop = async () => {
     setRevealedPassword(null);
-    await platform.transfer.stopHotspotDirect();
+    try {
+      await platform.transfer.stopHotspotDirect();
+    } catch (err) {
+      handleBridgeError(err);
+    }
   };
 
   const handleSaveIosCreds = async () => {
     setCredError(null);
-    const res = await platform.transfer.saveIosHotspotCredentials({
-      ssid: iosSsid.trim(),
-      password: iosPassDraft,
-    });
-    setIosPassDraft('');
-    if (!res.ok) {
-      setCredError(res.issue ?? 'Invalid credentials');
-    } else {
-      showSnackbar(t('save_credentials'));
+    try {
+      const res = await platform.transfer.saveIosHotspotCredentials({
+        ssid: iosSsid.trim(),
+        password: iosPassDraft,
+      });
+      setIosPassDraft('');
+      if (!res.ok) {
+        setCredError(res.issue ?? 'Invalid credentials');
+      } else {
+        showSnackbar(t('save_credentials'));
+      }
+    } catch (err) {
+      setCredError(extractBridgeErrorInfo(err).message);
     }
   };
+
+  const errorText = startError || (hotspot?.status === 'ERROR' ? hotspot.error : null);
 
   return (
     <BottomSheet open title={t('hotspot_direct')} onClose={onClose} testId="hotspot-direct-sheet">
@@ -102,7 +145,11 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
               <button
                 type="button"
                 className="mf-btn mf-btn-text mf-btn-sm"
-                onClick={() => void platform.transfer.clearIosHotspotPassword()}
+                onClick={() =>
+                  void platform.transfer
+                    .clearIosHotspotPassword()
+                    .catch((err) => handleBridgeError(err))
+                }
               >
                 {t('clear')}
               </button>
@@ -121,9 +168,15 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
               label={t('files_only_qr')}
             />
           </div>
+          {errorText && (
+            <div className="mf-banner mf-banner-warn" data-testid="hotspot-error-banner">
+              <span>{errorText}</span>
+            </div>
+          )}
           <button
             type="button"
             className="mf-btn mf-btn-primary"
+            disabled={starting}
             onClick={() => void handleStart()}
           >
             <HotspotIcon size={18} />
@@ -194,7 +247,11 @@ export function HotspotDirectSheet({ open, onClose }: { open: boolean; onClose: 
                     type="button"
                     className="mf-icon-btn"
                     aria-label={t('copy_password')}
-                    onClick={() => void platform.transfer.copyHotspotPassword({ source: 'HOST' })}
+                    onClick={() =>
+                      void platform.transfer
+                        .copyHotspotPassword({ source: 'HOST' })
+                        .catch((err) => handleBridgeError(err))
+                    }
                   >
                     <CopyIcon size={18} />
                   </button>

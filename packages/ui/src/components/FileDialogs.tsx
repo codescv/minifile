@@ -232,7 +232,8 @@ export function DeleteConfirmDialog({
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }) {
-  const { t } = useApp();
+  const { handleBridgeError, t } = useApp();
+  const [busy, setBusy] = useState(false);
   const isCloud = paths.some((p) => p.startsWith('gdrive://') || p.startsWith('icloud://'));
   const preview = paths.slice(0, 5);
   const extra = Math.max(0, paths.length - preview.length);
@@ -245,14 +246,24 @@ export function DeleteConfirmDialog({
       testId="delete-confirm-dialog"
       footer={
         <>
-          <button type="button" className="mf-btn mf-btn-text" onClick={onClose}>
+          <button type="button" className="mf-btn mf-btn-text" disabled={busy} onClick={onClose}>
             {t('cancel')}
           </button>
           <button
             type="button"
             className="mf-btn mf-btn-danger"
-            onClick={() => {
-              void onConfirm().then(onClose);
+            disabled={busy}
+            data-testid="delete-confirm-btn"
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+                onClose();
+              } catch (err) {
+                handleBridgeError(err);
+              } finally {
+                setBusy(false);
+              }
             }}
           >
             {t('delete')}
@@ -292,6 +303,7 @@ export function ConflictDialog({
   return (
     <ModalDialog
       open
+      disableBackClose
       title={t('item_already_exists')}
       onClose={() => void onResolve('SKIP', applyToAll)}
       footer={

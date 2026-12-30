@@ -11,21 +11,42 @@ import { CloseIcon, FolderIcon, WarningIcon } from './Icons.js';
 import { BottomSheet } from './Primitives.js';
 
 export function SaveSharedFilesSheet({ share }: { share: IncomingShareStateDto | null }) {
-  const { platform, settings, showSnackbar, navigateToDir, t } = useApp();
+  const { platform, settings, showSnackbar, handleBridgeError, navigateToDir, t } = useApp();
   const [destPath, setDestPath] = useState<VfsPathString>('');
   const [policy, setPolicy] = useState<ConflictPolicy>('RENAME');
   const [browsing, setBrowsing] = useState(false);
   const [subfolders, setSubfolders] = useState<VfsNodeDto[]>([]);
   const [newSubName, setNewSubName] = useState('');
   const [saving, setSaving] = useState(false);
+  // P1-28: Local rename drafts prevent async bridge round trips from clobbering CJK IME composition
+  const [draftNames, setDraftNames] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (share) {
       setDestPath(share.defaultDestinationPath);
       setPolicy('RENAME');
       setBrowsing(false);
+      const nextDrafts: Record<string, string> = {};
+      for (const item of share.items) {
+        nextDrafts[item.id] = item.editedName;
+      }
+      setDraftNames(nextDrafts);
+    } else {
+      setDraftNames({});
     }
   }, [share?.sessionId]);
+
+  // Keep draft map in sync when items are added/removed without clobbering in-progress edits
+  useEffect(() => {
+    if (!share) return;
+    setDraftNames((prev) => {
+      const next: Record<string, string> = {};
+      for (const item of share.items) {
+        next[item.id] = prev[item.id] !== undefined ? prev[item.id]! : item.editedName;
+      }
+      return next;
+    });
+  }, [share?.items]);
 
   useEffect(() => {
     if (!browsing || !destPath) return;
@@ -35,41 +56,72 @@ export function SaveSharedFilesSheet({ share }: { share: IncomingShareStateDto |
       .then((res) => {
         if (active) setSubfolders(res.items.filter((n) => n.isDirectory));
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) handleBridgeError(err, { pathHint: destPath });
+      });
     return () => {
       active = false;
     };
-  }, [browsing, destPath, platform, settings.showHidden]);
+  }, [browsing, destPath, platform, settings.showHidden, handleBridgeError]);
 
   if (!share) return null;
+
+  const commitDraftName = async (itemId: string, name: string) => {
+    const item = share.items.find((it) => it.id === itemId);
+    if (!item || item.editedName === name) return;
+    try {
+      await platform.vfs.updateIncomingShareFileName({
+        sessionId: share.sessionId,
+        itemId,
+        name,
+      });
+    } catch (err) {
+      handleBridgeError(err);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      // Flush all pending local rename drafts before executing save
+      for (const item of share.items) {
+        const draft = draftNames[item.id];
+        if (draft !== undefined && draft !== item.editedName) {
+          await platform.vfs.updateIncomingShareFileName({
+            sessionId: share.sessionId,
+            itemId: item.id,
+            name: draft,
+          });
+        }
+      }
       const res = await platform.vfs.executeIncomingShareSave({
         sessionId: share.sessionId,
         destDir: destPath,
         conflictPolicy: policy,
       });
       showSnackbar(res.message, t('open'), () => navigateToDir(res.destPath));
+    } catch (err) {
+      handleBridgeError(err, { pathHint: destPath });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleCancel = () => {
+    void platform.vfs
+      .cancelIncomingShare({ sessionId: share.sessionId })
+      .catch((err) => handleBridgeError(err));
   };
 
   return (
     <BottomSheet
       open
       title={t('save_to_files')}
-      onClose={() => void platform.vfs.cancelIncomingShare({ sessionId: share.sessionId })}
+      onClose={handleCancel}
       testId="save-shared-files-sheet"
       footer={
         <>
-          <button
-            type="button"
-            className="mf-btn mf-btn-text"
-            onClick={() => void platform.vfs.cancelIncomingShare({ sessionId: share.sessionId })}
-          >
+          <button type="button" className="mf-btn mf-btn-text" onClick={handleCancel}>
             {t('cancel')}
           </button>
           <button
@@ -95,15 +147,14 @@ export function SaveSharedFilesSheet({ share }: { share: IncomingShareStateDto |
           <div key={item.id} className="mf-flex-row">
             <input
               className="mf-input mf-flex-1"
-              value={item.editedName}
+              data-testid={`incoming-share-name-${item.id}`}
+              value={draftNames[item.id] ?? item.editedName}
               aria-label={item.name}
-              onChange={(e) =>
-                void platform.vfs.updateIncomingShareFileName({
-                  sessionId: share.sessionId,
-                  itemId: item.id,
-                  name: e.target.value,
-                })
-              }
+              onChange={(e) => {
+                const val = e.target.value;
+                setDraftNames((prev) => ({ ...prev, [item.id]: val }));
+              }}
+              onBlur={(e) => void commitDraftName(item.id, e.target.value)}
             />
             <span className="mf-text-muted mf-nowrap">{formatBytes(item.size)}</span>
             <button
@@ -111,10 +162,12 @@ export function SaveSharedFilesSheet({ share }: { share: IncomingShareStateDto |
               className="mf-icon-btn"
               aria-label={`${t('remove')} ${item.name}`}
               onClick={() =>
-                void platform.vfs.removeIncomingShareItem({
-                  sessionId: share.sessionId,
-                  itemId: item.id,
-                })
+                void platform.vfs
+                  .removeIncomingShareItem({
+                    sessionId: share.sessionId,
+                    itemId: item.id,
+                  })
+                  .catch((err) => handleBridgeError(err))
               }
             >
               <CloseIcon size={16} />
@@ -158,12 +211,16 @@ export function SaveSharedFilesSheet({ share }: { share: IncomingShareStateDto |
               className="mf-btn mf-btn-tonal mf-btn-sm"
               onClick={async () => {
                 if (!newSubName.trim()) return;
-                const created = await platform.vfs.createFolder({
-                  dir: destPath,
-                  name: newSubName.trim(),
-                });
-                setDestPath(created.path);
-                setNewSubName('');
+                try {
+                  const created = await platform.vfs.createFolder({
+                    dir: destPath,
+                    name: newSubName.trim(),
+                  });
+                  setDestPath(created.path);
+                  setNewSubName('');
+                } catch (err) {
+                  handleBridgeError(err, { pathHint: destPath });
+                }
               }}
             >
               {t('create')}

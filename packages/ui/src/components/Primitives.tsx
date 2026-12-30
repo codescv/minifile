@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useOptionalApp } from '../app/AppContext.js';
 import { BackIcon, CloseIcon, MoreVertIcon } from './Icons.js';
 
 export function TopAppBar({
@@ -67,6 +68,7 @@ export function ModalDialog({
   children,
   footer,
   testId,
+  disableBackClose = false,
 }: {
   open: boolean;
   title: string;
@@ -74,15 +76,28 @@ export function ModalDialog({
   children: ReactNode;
   footer?: ReactNode;
   testId?: string;
+  disableBackClose?: boolean;
 }) {
+  const app = useOptionalApp();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !disableBackClose) onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, disableBackClose]);
+
+  useEffect(() => {
+    if (!open || !app) return;
+    return app.registerBackHandler(() => {
+      if (!disableBackClose) onCloseRef.current();
+      return true;
+    });
+  }, [open, app, disableBackClose]);
 
   if (!open) return null;
   const content = (
@@ -116,6 +131,7 @@ export function BottomSheet({
   children,
   footer,
   testId,
+  disableBackClose = false,
 }: {
   open: boolean;
   title: string;
@@ -123,15 +139,28 @@ export function BottomSheet({
   children: ReactNode;
   footer?: ReactNode;
   testId?: string;
+  disableBackClose?: boolean;
 }) {
+  const app = useOptionalApp();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !disableBackClose) onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, disableBackClose]);
+
+  useEffect(() => {
+    if (!open || !app) return;
+    return app.registerBackHandler(() => {
+      if (!disableBackClose) onCloseRef.current();
+      return true;
+    });
+  }, [open, app, disableBackClose]);
 
   if (!open) return null;
   const content = (

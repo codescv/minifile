@@ -22,6 +22,7 @@ import {
   type MainTabId,
   type MiniFilePlatform,
   type MiniFileVfsEvents,
+  type OperationKind,
   type OperationProgressEvent,
   type OtaStatusDto,
   type PlatformCapabilitiesDto,
@@ -33,6 +34,7 @@ import {
   type VfsNodeDto,
   type VfsPathString,
   type VolumeDto,
+  parseVfsPath,
 } from '@minifile/platform';
 import { translate, type I18nKey } from '../i18n/index.js';
 import {
@@ -68,6 +70,57 @@ export interface SnackbarItem {
   readonly onAction?: () => void;
 }
 
+export interface FailedOperationItem {
+  readonly id: string;
+  readonly kind: OperationKind;
+  readonly message: string;
+  readonly error: string;
+  readonly timestampMs: number;
+}
+
+export interface ServerDialogRequest {
+  readonly editing: ServerBookmarkDto | null;
+  readonly reauthMode?: boolean;
+  readonly pcsRequest?: {
+    readonly serverId: string;
+    readonly service: 'drive' | 'photos';
+  };
+}
+
+export interface BridgeErrorSummary {
+  readonly message: string;
+  readonly code?: string;
+  readonly authServerId?: string;
+  readonly pcsRequest?: { readonly serverId: string; readonly service: 'drive' | 'photos' };
+}
+
+export function extractBridgeErrorInfo(err: unknown): {
+  message: string;
+  code?: string;
+  data?: Record<string, unknown>;
+} {
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    const msg =
+      typeof rec.message === 'string' && rec.message.trim().length > 0
+        ? rec.message
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    const code = typeof rec.code === 'string' ? rec.code : undefined;
+    const data =
+      rec.data && typeof rec.data === 'object' && !Array.isArray(rec.data)
+        ? (rec.data as Record<string, unknown>)
+        : undefined;
+    return {
+      message: msg,
+      ...(code ? { code } : {}),
+      ...(data ? { data } : {}),
+    };
+  }
+  return { message: typeof err === 'string' && err.trim() ? err : 'Unknown error' };
+}
+
 export interface GlobalModalsState {
   propertiesNode: VfsNodeDto | null;
   favoritePicker: {
@@ -82,6 +135,7 @@ export interface GlobalModalsState {
   conflictPrompt: ConflictPromptState | null;
   nomediaOverviewOpen: boolean;
   feedbackDialogOpen: boolean;
+  serverDialog: ServerDialogRequest | null;
 }
 
 const DYNAMIC_TOKEN_CSS_MAP: ReadonlyArray<readonly [keyof DynamicPaletteTokensDto, string]> = [
@@ -201,7 +255,9 @@ export interface AppContextValue {
   readonly defaultGDriveClientId: string;
   readonly recentMedia: readonly GalleryItemDto[];
   readonly hasAllFilesAccess: boolean;
+  readonly hasMediaLocation: boolean;
   readonly activeOperations: readonly OperationProgressEvent[];
+  readonly failedOperations: readonly FailedOperationItem[];
   readonly transferSnapshot: TransferSnapshotDto | null;
   readonly incomingShare: IncomingShareStateDto | null;
   readonly apkUpdateState: ApkUpdateStateDto;
@@ -213,6 +269,16 @@ export interface AppContextValue {
   readonly snackbar: SnackbarItem | null;
   readonly showSnackbar: (message: string, actionLabel?: string, onAction?: () => void) => void;
   readonly dismissSnackbar: () => void;
+  readonly handleBridgeError: (
+    err: unknown,
+    opts?: { pathHint?: VfsPathString | null; silent?: boolean },
+  ) => BridgeErrorSummary;
+  readonly openServerReauth: (serverId?: string, pathHint?: VfsPathString | null) => boolean;
+  readonly openICloudPcsDialog: (req: { serverId: string; service: 'drive' | 'photos' }) => boolean;
+  readonly retryFailedOperation: (operationId: string) => Promise<void>;
+  readonly dismissFailedOperation: (operationId: string) => void;
+  readonly invalidateDirectory: () => void;
+  readonly requestMediaLocation: () => Promise<boolean>;
 
   // Data refreshers
   readonly refreshVolumes: () => Promise<void>;
@@ -229,6 +295,7 @@ export interface AppContextValue {
   readonly selectTab: (tab: MainTabId) => void;
   readonly openOverlay: (route: OverlayRoute) => void;
   readonly closeOverlay: () => void;
+  readonly syncMediaViewerIndex: (index: number) => void;
   readonly openVolume: (volume: VolumeDto) => Promise<void>;
   readonly navigateToDir: (
     dir: VfsPathString,
@@ -247,9 +314,14 @@ export interface AppContextValue {
   readonly clearClipboard: () => void;
   readonly handleBack: () => boolean;
   readonly registerBackInterceptor: (fn: (() => boolean) | null) => void;
+  readonly registerBackHandler: (fn: () => boolean) => () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+
+export function useOptionalApp(): AppContextValue | null {
+  return useContext(AppContext);
+}
 
 export function useApp(): AppContextValue {
   const ctx = useContext(AppContext);
@@ -297,7 +369,9 @@ export function AppProvider({
   const [defaultGDriveClientId, setDefaultGDriveClientId] = useState('');
   const [recentMedia, setRecentMedia] = useState<GalleryItemDto[]>([]);
   const [hasAllFilesAccess, setHasAllFilesAccess] = useState(true);
+  const [hasMediaLocation, setHasMediaLocation] = useState(true);
   const [activeOperations, setActiveOperations] = useState<OperationProgressEvent[]>([]);
+  const [failedOperations, setFailedOperations] = useState<FailedOperationItem[]>([]);
   const [transferSnapshot, setTransferSnapshot] = useState<TransferSnapshotDto | null>(null);
   const [incomingShare, setIncomingShare] = useState<IncomingShareStateDto | null>(null);
   const [apkUpdateState, setApkUpdateState] = useState<ApkUpdateStateDto>({ phase: 'IDLE' });
@@ -314,16 +388,21 @@ export function AppProvider({
     conflictPrompt: null,
     nomediaOverviewOpen: false,
     feedbackDialogOpen: false,
+    serverDialog: null,
   });
 
   const snackIdRef = useRef(1);
   const snackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [snackbar, setSnackbar] = useState<SnackbarItem | null>(null);
   const backInterceptorRef = useRef<(() => boolean) | null>(null);
+  const backHandlersRef = useRef<Array<{ id: number; fn: () => boolean }>>([]);
+  const backHandlerSeqRef = useRef(1);
   const navRef = useRef(nav);
   navRef.current = nav;
   const modalsRef = useRef(modals);
   modalsRef.current = modals;
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
 
   const showSnackbar = useCallback(
     (message: string, actionLabel?: string, onAction?: () => void) => {
@@ -359,6 +438,139 @@ export function AppProvider({
     (key: I18nKey, ...args: Array<string | number>) => translate(lang, key, ...args),
     [lang],
   );
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const findServerByIdOrPath = useCallback(
+    (serverId?: string, pathHint?: VfsPathString | null): ServerBookmarkDto | null => {
+      if (serverId) {
+        const direct = serversRef.current.find((s) => s.id === serverId);
+        if (direct) return direct;
+      }
+      const candidatePath = pathHint ?? navRef.current.currentDir;
+      if (candidatePath) {
+        const parsed = parseVfsPath(candidatePath);
+        if (
+          parsed &&
+          (parsed.scheme === 'gdrive' || parsed.scheme === 'icloud' || parsed.scheme === 'ftp')
+        ) {
+          const byPath = serversRef.current.find((s) => s.id === parsed.serverId);
+          if (byPath) return byPath;
+        }
+      }
+      return null;
+    },
+    [],
+  );
+
+  const openServerReauth = useCallback(
+    (serverId?: string, pathHint?: VfsPathString | null): boolean => {
+      const srv = findServerByIdOrPath(serverId, pathHint);
+      if (!srv) return false;
+      setModals((m) => ({
+        ...m,
+        serverDialog: { editing: srv, reauthMode: true },
+      }));
+      return true;
+    },
+    [findServerByIdOrPath],
+  );
+
+  const openICloudPcsDialog = useCallback(
+    (req: { serverId: string; service: 'drive' | 'photos' }): boolean => {
+      const srv = findServerByIdOrPath(req.serverId);
+      setModals((m) => ({
+        ...m,
+        serverDialog: {
+          editing: srv,
+          pcsRequest: { serverId: req.serverId, service: req.service },
+        },
+      }));
+      return true;
+    },
+    [findServerByIdOrPath],
+  );
+
+  const handleBridgeError = useCallback(
+    (
+      err: unknown,
+      opts?: { pathHint?: VfsPathString | null; silent?: boolean },
+    ): BridgeErrorSummary => {
+      const info = extractBridgeErrorInfo(err);
+      const dataServerId =
+        typeof info.data?.serverId === 'string' ? info.data.serverId : undefined;
+      const srv = findServerByIdOrPath(dataServerId, opts?.pathHint);
+      const resolvedServerId = dataServerId ?? srv?.id;
+
+      if (info.code === 'ICLOUD_PCS_REQUIRED' && resolvedServerId) {
+        const service: 'drive' | 'photos' =
+          info.data?.service === 'photos' ? 'photos' : 'drive';
+        const pcsRequest = { serverId: resolvedServerId, service };
+        openICloudPcsDialog(pcsRequest);
+        if (!opts?.silent) {
+          showSnackbar(
+            tRef.current('icloud_pcs_prompt', srv?.name ?? resolvedServerId),
+            tRef.current('icloud_approve_pcs'),
+            () => openICloudPcsDialog(pcsRequest),
+          );
+        }
+        return { message: info.message, code: info.code, pcsRequest };
+      }
+
+      if (info.code === 'AUTH_REQUIRED' && resolvedServerId) {
+        if (!opts?.silent) {
+          showSnackbar(
+            tRef.current('auth_expired_prompt', srv?.name ?? resolvedServerId),
+            tRef.current('reauthenticate'),
+            () => {
+              openServerReauth(resolvedServerId, opts?.pathHint);
+            },
+          );
+        }
+        return { message: info.message, code: info.code, authServerId: resolvedServerId };
+      }
+
+      if (!opts?.silent) {
+        showSnackbar(info.message);
+      }
+      return {
+        message: info.message,
+        ...(info.code ? { code: info.code } : {}),
+      };
+    },
+    [findServerByIdOrPath, openICloudPcsDialog, openServerReauth, showSnackbar],
+  );
+
+  const invalidateDirectory = useCallback(() => {
+    setDirectoryEpoch((e) => e + 1);
+  }, []);
+
+  const retryFailedOperation = useCallback(
+    async (operationId: string) => {
+      setFailedOperations((prev) => prev.filter((op) => op.id !== operationId));
+      try {
+        await platform.vfs.retryOperation({ operationId });
+      } catch (err) {
+        handleBridgeError(err);
+      }
+    },
+    [platform, handleBridgeError],
+  );
+
+  const dismissFailedOperation = useCallback((operationId: string) => {
+    setFailedOperations((prev) => prev.filter((op) => op.id !== operationId));
+  }, []);
+
+  const requestMediaLocation = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await platform.system.requestMediaLocationPermission();
+      setHasMediaLocation(res.granted);
+      return res.granted;
+    } catch (err) {
+      handleBridgeError(err);
+      return false;
+    }
+  }, [platform, handleBridgeError]);
 
   // Track OS prefers-color-scheme
   useEffect(() => {
@@ -478,6 +690,7 @@ export function AppProvider({
         setHasGoogleAccountAuth(srvs.hasGoogleAccountAuth);
         setDefaultGDriveClientId(srvs.defaultGDriveClientId);
         setHasAllFilesAccess(perms.hasAllFilesAccess);
+        setHasMediaLocation(perms.hasMediaLocation);
         setIncomingShare(shareRes.share);
         setActiveOperations(opsRes.operations);
         setTransferSnapshot(tSnap);
@@ -544,9 +757,52 @@ export function AppProvider({
     addL(
       platform.vfs.addListener('operationCompleted', (ev) => {
         setDirectoryEpoch((e) => e + 1);
+        if (ev.error && ev.canRetry) {
+          setFailedOperations((prev) => [
+            {
+              id: ev.id,
+              kind: ev.kind,
+              message: ev.message,
+              error: ev.error!,
+              timestampMs: Date.now(),
+            },
+            ...prev.filter((item) => item.id !== ev.id),
+          ].slice(0, 20));
+        } else if (!ev.error) {
+          setFailedOperations((prev) => prev.filter((item) => item.id !== ev.id));
+        }
+
+        if (ev.pcsICloudRequest) {
+          const pcs = ev.pcsICloudRequest;
+          const srv = serversRef.current.find((s) => s.id === pcs.serverId);
+          showSnackbar(
+            ev.error || tRef.current('icloud_pcs_prompt', srv?.name ?? pcs.serverId),
+            tRef.current('icloud_approve_pcs'),
+            () => openICloudPcsDialog(pcs),
+          );
+          return;
+        }
+        const reauthId = ev.reauthGDriveServerId || ev.reauthICloudServerId;
+        if (reauthId) {
+          const srv = serversRef.current.find((s) => s.id === reauthId);
+          showSnackbar(
+            ev.error || tRef.current('auth_expired_prompt', srv?.name ?? reauthId),
+            tRef.current('reauthenticate'),
+            () => {
+              openServerReauth(reauthId);
+            },
+          );
+          return;
+        }
+        if (ev.error && ev.canRetry) {
+          showSnackbar(ev.error, tRef.current('retry'), () => {
+            void retryFailedOperation(ev.id);
+          });
+          return;
+        }
         showSnackbar(
           ev.error ? ev.error : ev.message,
-          ev.destinationToOpen ? ev.openLabel || 'Open' : undefined,
+          ev.destinationToOpen ? ev.openLabel || tRef.current('open') : undefined,
           ev.destinationToOpen
             ? () => setNav((curr) => navToDir(curr, ev.destinationToOpen!))
             : undefined,
@@ -620,9 +876,10 @@ export function AppProvider({
     addL(platform.system.addListener('settingsChanged', ({ settings: s }) => setSettings(s)));
     addL(platform.system.addListener('dynamicPaletteChanged', (pal) => setDynamicPalette(pal)));
     addL(
-      platform.system.addListener('storagePermissionChanged', ({ hasAllFilesAccess: ok }) =>
-        setHasAllFilesAccess(ok),
-      ),
+      platform.system.addListener('storagePermissionChanged', ({ hasAllFilesAccess: ok, hasMediaLocation: loc }) => {
+        setHasAllFilesAccess(ok);
+        setHasMediaLocation(loc);
+      }),
     );
     addL(platform.system.addListener('apkUpdateStateChanged', ({ state }) => setApkUpdateState(state)));
     addL(
@@ -658,7 +915,7 @@ export function AppProvider({
       cancelled = true;
       for (const h of handles) void h.remove();
     };
-  }, [platform, onBootReady, showSnackbar]);
+  }, [platform, onBootReady, showSnackbar, openICloudPcsDialog, openServerReauth, retryFailedOperation]);
 
   // Persist navigation state across process death
   useEffect(() => {
@@ -666,10 +923,23 @@ export function AppProvider({
     void platform.system.saveNavigationState({ state: toPersistedNavState(nav) }).catch(() => {});
   }, [ready, nav.activeTab, nav.currentDir, nav.rootVolumeBase, nav.rootVolumeName, nav.lens, nav.galleryScope, platform]);
 
+  // P1-19: Persist lastFolder when rememberLastFolder is enabled
+  useEffect(() => {
+    if (!ready || !settings.rememberLastFolder || !nav.currentDir) return;
+    if (nav.currentDir === settings.lastFolder) return;
+    void updateSettings({ lastFolder: nav.currentDir }).catch(() => {});
+  }, [ready, settings.rememberLastFolder, settings.lastFolder, nav.currentDir, updateSettings]);
+
   // Navigation actions
   const selectTab = useCallback((tab: MainTabId) => setNav((c) => navSelectTab(c, tab)), []);
   const openOverlay = useCallback((route: OverlayRoute) => setNav((c) => navOpenOverlay(c, route)), []);
   const closeOverlay = useCallback(() => setNav((c) => navCloseOverlay(c)), []);
+  const syncMediaViewerIndex = useCallback((index: number) => {
+    setNav((c) => {
+      if (c.overlay?.kind !== 'MEDIA_VIEWER' || c.overlay.initialIndex === index) return c;
+      return { ...c, overlay: { ...c.overlay, initialIndex: index } };
+    });
+  }, []);
 
   const openVolume = useCallback(
     async (vol: VolumeDto) => {
@@ -750,13 +1020,30 @@ export function AppProvider({
     backInterceptorRef.current = fn;
   }, []);
 
+  const registerBackHandler = useCallback((fn: () => boolean) => {
+    const id = backHandlerSeqRef.current++;
+    backHandlersRef.current.push({ id, fn });
+    return () => {
+      backHandlersRef.current = backHandlersRef.current.filter((entry) => entry.id !== id);
+    };
+  }, []);
+
   const handleBack = useCallback((): boolean => {
+    // LIFO modal/sheet back stack checked FIRST so local dialogs ALWAYS close before leaving folder
+    const stack = backHandlersRef.current;
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const entry = stack[i];
+      if (entry && entry.fn()) {
+        return true;
+      }
+    }
     if (backInterceptorRef.current?.()) {
       return true;
     }
     const m = modalsRef.current;
     if (m.conflictPrompt) return true;
     if (
+      m.serverDialog ||
       m.propertiesNode ||
       m.favoritePicker ||
       m.sendToDevicePaths ||
@@ -768,6 +1055,7 @@ export function AppProvider({
     ) {
       setModals((prev) => ({
         ...prev,
+        serverDialog: null,
         propertiesNode: null,
         favoritePicker: null,
         sendToDevicePaths: null,
@@ -811,7 +1099,9 @@ export function AppProvider({
     defaultGDriveClientId,
     recentMedia,
     hasAllFilesAccess,
+    hasMediaLocation,
     activeOperations,
+    failedOperations,
     transferSnapshot,
     incomingShare,
     apkUpdateState,
@@ -822,6 +1112,13 @@ export function AppProvider({
     snackbar,
     showSnackbar,
     dismissSnackbar,
+    handleBridgeError,
+    openServerReauth,
+    openICloudPcsDialog,
+    retryFailedOperation,
+    dismissFailedOperation,
+    invalidateDirectory,
+    requestMediaLocation,
     refreshVolumes,
     refreshFavorites,
     refreshServers,
@@ -831,6 +1128,7 @@ export function AppProvider({
     selectTab,
     openOverlay,
     closeOverlay,
+    syncMediaViewerIndex,
     openVolume,
     navigateToDir,
     navigateUp,
@@ -846,6 +1144,7 @@ export function AppProvider({
     clearClipboard,
     handleBack,
     registerBackInterceptor,
+    registerBackHandler,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

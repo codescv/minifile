@@ -6,7 +6,7 @@ import { ModalDialog, SwitchControl } from './Primitives.js';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function FeedbackDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { platform, settings, updateSettings, showSnackbar, t } = useApp();
+  const { platform, settings, updateSettings, showSnackbar, handleBridgeError, t } = useApp();
   const [email, setEmail] = useState(settings.agentFeedbackEmail);
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
@@ -31,21 +31,25 @@ export function FeedbackDialog({ open, onClose }: { open: boolean; onClose: () =
       setError('Enter a title or description');
       return;
     }
-    if (trimmedEmail !== settings.agentFeedbackEmail) {
-      await updateSettings({ agentFeedbackEmail: trimmedEmail });
+    try {
+      if (trimmedEmail !== settings.agentFeedbackEmail) {
+        await updateSettings({ agentFeedbackEmail: trimmedEmail });
+      }
+      await platform.system.sendAndroidFeedbackEmail({
+        to: trimmedEmail,
+        title: title.trim() || 'Files Feedback',
+        description: desc.trim(),
+        ...(image ? { imageUri: image.uri } : {}),
+        includeRecentLogs: includeLogs,
+      });
+      setTitle('');
+      setDesc('');
+      setImage(null);
+      showSnackbar(t('agent_feedback_compose'));
+      onClose();
+    } catch (err) {
+      handleBridgeError(err);
     }
-    await platform.system.sendAndroidFeedbackEmail({
-      to: trimmedEmail,
-      title: title.trim() || 'Files Feedback',
-      description: desc.trim(),
-      ...(image ? { imageUri: image.uri } : {}),
-      includeRecentLogs: includeLogs,
-    });
-    setTitle('');
-    setDesc('');
-    setImage(null);
-    showSnackbar(t('agent_feedback_compose'));
-    onClose();
   };
 
   return (
@@ -98,8 +102,14 @@ export function FeedbackDialog({ open, onClose }: { open: boolean; onClose: () =
             type="button"
             className="mf-btn mf-btn-outlined mf-btn-sm"
             onClick={async () => {
-              const picked = await platform.system.pickFeedbackImage();
-              if (picked) setImage(picked);
+              try {
+                const picked = await platform.system.pickFeedbackImage();
+                if (picked && typeof picked.uri === 'string' && picked.uri.trim().length > 0) {
+                  setImage(picked);
+                }
+              } catch (err) {
+                handleBridgeError(err);
+              }
             }}
           >
             {t('add')}
