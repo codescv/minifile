@@ -366,7 +366,7 @@ object BridgeJson {
         put("size", entry.size)
         put("compressedSize", entry.compressedSize)
         put("lastModifiedMs", entry.lastModified)
-        put("isSafe", ZipArchiver.sanitizeEntrySegments(entry.name) != null)
+        put("isSafe", !entry.isSymlink && ZipArchiver.sanitizeEntrySegments(entry.name) != null)
     }
 
     fun galleryItem(

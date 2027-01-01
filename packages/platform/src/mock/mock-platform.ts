@@ -1062,7 +1062,7 @@ export function createMockPlatform(explicitOpts?: MockPlatformOptions): MiniFile
     bundledVersion: '2.0.0',
     activeWebVersion: '2.0.0',
     pendingWebVersion: null,
-    nativeBridgeVersion: 1,
+    nativeBridgeVersion: 2,
     state: 'bundled',
     lastError: null,
   };

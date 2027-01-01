@@ -42,7 +42,13 @@ import com.minifile.explorer.core.ops.ConflictResolution
 import com.minifile.explorer.core.ops.LineEnding
 import com.minifile.explorer.core.ops.ProgressSink
 import com.minifile.explorer.core.ops.TextFileCodec
+import com.minifile.explorer.core.ops.ArchiveFormat
 import com.minifile.explorer.core.ops.ZipArchiver
+import com.minifile.explorer.core.ops.rar.RarCorruptException
+import com.minifile.explorer.core.ops.rar.RarCrcException
+import com.minifile.explorer.core.ops.rar.RarEncryptedException
+import com.minifile.explorer.core.ops.rar.RarMissingVolumeException
+import com.minifile.explorer.core.ops.rar.RarUnsupportedException
 import com.minifile.explorer.core.peer.PeerConflictPolicy
 import com.minifile.explorer.core.vfs.EmptyFileUnsupportedException
 import com.minifile.explorer.core.vfs.NameValidation
@@ -1336,12 +1342,15 @@ class MiniFileVfsPlugin : Plugin() {
         val path = parsePathOrReject(call, "path") ?: return
         pluginScope.launch {
             try {
-                val entries = container.zipArchiver.listEntries(path)
+                val entries = when (ArchiveFormat.sniff(container.fileSystem, path)) {
+                    ArchiveFormat.RAR -> container.rarArchiver.listEntries(path)
+                    else -> container.zipArchiver.listEntries(path)
+                }
                 val arr = JSONArray()
                 var unsafeCount = 0
                 var totalUncompressed = 0L
                 for (e in entries) {
-                    if (ZipArchiver.sanitizeEntrySegments(e.name) == null) unsafeCount++
+                    if (e.isSymlink || ZipArchiver.sanitizeEntrySegments(e.name) == null) unsafeCount++
                     if (e.size > 0L) totalUncompressed += e.size
                     arr.put(BridgeJson.zipEntry(e))
                 }
@@ -2535,6 +2544,10 @@ class MiniFileVfsPlugin : Plugin() {
                 else -> "AUTH_REQUIRED"
             }
             is CancellationException -> "CANCELLED"
+            is RarEncryptedException -> "ZIP_ENCRYPTED"
+            is RarUnsupportedException -> "UNSUPPORTED_FORMAT"
+            is RarMissingVolumeException -> "NOT_FOUND"
+            is RarCrcException, is RarCorruptException -> "INTERNAL_ERROR"
             is IOException -> {
                 val msg = e.message.orEmpty().lowercase(Locale.ROOT)
                 when {

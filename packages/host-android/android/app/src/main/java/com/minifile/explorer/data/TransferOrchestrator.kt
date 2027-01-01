@@ -15,6 +15,8 @@ import com.minifile.explorer.core.model.TransferMode
 import com.minifile.explorer.core.ops.ConflictResolution
 import com.minifile.explorer.core.ops.ConflictResolver
 import com.minifile.explorer.core.ops.FileOperations
+import com.minifile.explorer.core.ops.ArchiveFormat
+import com.minifile.explorer.core.ops.RarArchiver
 import com.minifile.explorer.core.ops.ZipArchiver
 import com.minifile.explorer.core.vfs.FileSystemRepository
 import com.minifile.explorer.core.vfs.PathUtils
@@ -46,6 +48,7 @@ class TransferOrchestrator(
     private val fileSystem: FileSystemRepository,
     private val fileOperations: FileOperations,
     private val zipArchiver: ZipArchiver,
+    private val rarArchiver: RarArchiver? = null,
     private val operationRegistry: OperationRegistry,
     private val mediaScanNotifier: MediaScanNotifier,
     private val googleDriveFileSystem: GoogleDriveFileSystem? = null,
@@ -311,14 +314,27 @@ class TransferOrchestrator(
                 destinationDir
             }
 
-            val res = zipArchiver.extract(
-                zip = zipPath,
-                dstDir = actualDest,
-                entries = selectedEntries,
-                overwrite = overwrite,
-                allowLargeArchive = allowBombOverride,
-                sink = sink,
-            )
+            val format = ArchiveFormat.sniff(fileSystem, zipPath)
+            val res = if (format == ArchiveFormat.RAR) {
+                val rar = rarArchiver ?: throw IOException("RAR extractor unavailable")
+                rar.extract(
+                    rar = zipPath,
+                    dstDir = actualDest,
+                    entries = selectedEntries,
+                    overwrite = overwrite,
+                    allowLargeArchive = allowBombOverride,
+                    sink = sink,
+                )
+            } else {
+                zipArchiver.extract(
+                    zip = zipPath,
+                    dstDir = actualDest,
+                    entries = selectedEntries,
+                    overwrite = overwrite,
+                    allowLargeArchive = allowBombOverride,
+                    sink = sink,
+                )
+            }
             mediaScanNotifier.rescanFiles(listOf(actualDest))
             onDirectoryInvalidated(actualDest)
             val sEnd = AppI18n.current()

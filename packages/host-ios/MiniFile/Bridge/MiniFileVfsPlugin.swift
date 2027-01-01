@@ -1746,8 +1746,37 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
     }
     runVfsTask(call, fsIds: [resolved.fsId]) {
       let fileURL = try await AppModel.materialize(VfsItem(fs: resolved.fs, path: resolved.path))
-      let reader = try ZipArchiveReader(url: fileURL)
       let limits = ZipLimits.default
+      if RarArchiver.isRarFile(url: fileURL) {
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+          "minifile-rar-list-\(UUID().uuidString)"
+        )
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        let node = try await resolved.fs.stat(resolved.path)
+        let (openedURL, volumeMap) = try await RarArchiver.stageVolumes(
+          archive: node, sourceFS: resolved.fs, stagingDir: stagingDir
+        )
+        let parentURL = resolved.fs.localURL(for: resolved.path)?.deletingLastPathComponent()
+        let res = try RarArchiver.listEntries(
+          url: openedURL,
+          openedName: node.name,
+          resolveVolumeURL: { name in
+            if let mapped = volumeMap[name] { return mapped }
+            if let p = parentURL {
+              let c = p.appendingPathComponent(name)
+              if FileManager.default.fileExists(atPath: c.path) { return c }
+            }
+            return nil
+          },
+          limits: limits
+        )
+        return [
+          "entries": res.entries,
+          "unsafeCount": res.unsafeCount,
+          "exceedsBombThreshold": res.exceedsBombThreshold,
+        ]
+      }
+      let reader = try ZipArchiveReader(url: fileURL)
       var unsafeCount = 0
       var totalUncompressed: UInt64 = 0
       var exceedsBomb = reader.entries.count > limits.maxEntries
@@ -1912,14 +1941,29 @@ public final class MiniFileVfsPlugin: CapacitorPlugin {
       } else {
         targetDir = dest.path
       }
-      let count = try await ZipArchiver.extract(
-        from: node, sourceFS: zip.fs, to: targetDir, destinationFS: dest.fs,
-        onlyEntries: selectedEntries, overwrite: overwrite, limits: limits
-      ) { p in
-        Task { @MainActor [weak self] in
-          self?.updateOperationProgress(
-            opId: opId, currentItem: p.currentItem, processedItems: p.processedItems,
-            totalItems: p.totalItems, processedBytes: p.processedBytes, totalBytes: p.totalBytes)
+      let materialized = try await AppModel.materialize(VfsItem(fs: zip.fs, path: zip.path))
+      let count: Int
+      if RarArchiver.isRarFile(url: materialized) {
+        count = try await RarArchiver.extract(
+          from: node, sourceFS: zip.fs, to: targetDir, destinationFS: dest.fs,
+          onlyEntries: selectedEntries, overwrite: overwrite, limits: limits
+        ) { p in
+          Task { @MainActor [weak self] in
+            self?.updateOperationProgress(
+              opId: opId, currentItem: p.currentItem, processedItems: p.processedItems,
+              totalItems: p.totalItems, processedBytes: p.processedBytes, totalBytes: p.totalBytes)
+          }
+        }
+      } else {
+        count = try await ZipArchiver.extract(
+          from: node, sourceFS: zip.fs, to: targetDir, destinationFS: dest.fs,
+          onlyEntries: selectedEntries, overwrite: overwrite, limits: limits
+        ) { p in
+          Task { @MainActor [weak self] in
+            self?.updateOperationProgress(
+              opId: opId, currentItem: p.currentItem, processedItems: p.processedItems,
+              totalItems: p.totalItems, processedBytes: p.processedBytes, totalBytes: p.totalBytes)
+          }
         }
       }
       let openPath = MiniFileCanonicalPath.format(fsId: dest.fsId, path: targetDir)

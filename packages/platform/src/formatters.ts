@@ -65,7 +65,7 @@ export const TEXT_EXTENSIONS = new Set([
   'sql',
 ]);
 
-export const ARCHIVE_EXTENSIONS = new Set(['zip', 'jar', 'apk']);
+export const ARCHIVE_EXTENSIONS = new Set(['zip', 'jar', 'apk', 'rar']);
 
 export const IMAGE_EXTENSIONS = new Set([
   'jpg',

@@ -4,7 +4,7 @@ import Foundation
 /// `packages/host-android/ota-config.json`.
 public enum MiniFileOtaConfig {
   public static let appId = "com.minifile.explorer"
-  public static let nativeBridgeVersion = 1
+  public static let nativeBridgeVersion = 2
   public static let manifestUrl =
     "https://github.com/codescv/minifile/releases/download/ota-latest/ota-manifest.json"
   public static let publicKeySpkiBase64 =

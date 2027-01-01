@@ -82,6 +82,22 @@ public enum BridgeErrorMapper {
         return CapacitorPluginError(icloud.localizedDescription, code: "NETWORK_ERROR")
       }
     }
+    if let rar = error as? RarError {
+      switch rar {
+      case .encrypted:
+        return CapacitorPluginError(rar.localizedDescription, code: "ZIP_ENCRYPTED")
+      case .unsupported:
+        return CapacitorPluginError(rar.localizedDescription, code: "UNSUPPORTED_FORMAT")
+      case .missingVolume:
+        return CapacitorPluginError(rar.localizedDescription, code: "NOT_FOUND")
+      case .limitExceeded:
+        return CapacitorPluginError(
+          rar.localizedDescription, code: "ZIP_BOMB_GUARD",
+          data: ["totalBytes": 0, "entryCount": 0])
+      case .corrupt, .crcMismatch:
+        return CapacitorPluginError(rar.localizedDescription, code: "INTERNAL_ERROR")
+      }
+    }
     if let zip = error as? ZipError {
       switch zip {
       case .encrypted:

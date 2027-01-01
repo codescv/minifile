@@ -1,0 +1,861 @@
+{
+  "fixtures": {
+    "rar4_store.rar": {
+      "volumes": [
+        "rar4_store.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        }
+      ]
+    },
+    "rar4_normal.rar": {
+      "volumes": [
+        "rar4_normal.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        }
+      ]
+    },
+    "rar4_solid_best.rar": {
+      "volumes": [
+        "rar4_solid_best.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "text/second.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 163840,
+          "sha256": "92a0a967a8e758fc25474b554b2e1cf18b1af5bec277add640b2e3ee5e9b2a49",
+          "crc32": 1129415128
+        }
+      ]
+    },
+    "rar4_ppmd.rar": {
+      "volumes": [
+        "rar4_ppmd.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "text",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "text/second.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 163840,
+          "sha256": "92a0a967a8e758fc25474b554b2e1cf18b1af5bec277add640b2e3ee5e9b2a49",
+          "crc32": 1129415128
+        }
+      ]
+    },
+    "rar4_filter_e8.rar": {
+      "volumes": [
+        "rar4_filter_e8.rar"
+      ],
+      "entries": [
+        {
+          "name": "bin/x86.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 98304,
+          "sha256": "3193d0171b0ee6c4343280dccf7033de10b972da2a409b3ba915870b4e3dd518",
+          "crc32": 150066699
+        }
+      ]
+    },
+    "rar4_filter_delta.rar": {
+      "volumes": [
+        "rar4_filter_delta.rar"
+      ],
+      "entries": [
+        {
+          "name": "bin/delta.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 65536,
+          "sha256": "841c925f623dbe27d634fb5862935a194f473aacc680ef1625bb0053c444df77",
+          "crc32": 1761707630
+        }
+      ]
+    },
+    "rar4_filter_rgb.rar": {
+      "volumes": [
+        "rar4_filter_rgb.rar"
+      ],
+      "entries": [
+        {
+          "name": "img/rgb.bmp",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 49206,
+          "sha256": "7489fbc68164be1c7e7b2af200f6afee22e3303487fd4da0206e5aedc16b6d89",
+          "crc32": 3066467533
+        }
+      ]
+    },
+    "rar4_filter_audio.rar": {
+      "volumes": [
+        "rar4_filter_audio.rar"
+      ],
+      "entries": [
+        {
+          "name": "audio/tone.wav",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 48044,
+          "sha256": "486bba42e019093299d9c10015dd1c4995def35c5782e69f5468699855e14320",
+          "crc32": 1168600066
+        }
+      ]
+    },
+    "rar4_vol_new.part01.rar": {
+      "volumes": [
+        "rar4_vol_new.part01.rar",
+        "rar4_vol_new.part02.rar",
+        "rar4_vol_new.part03.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "bin/x86.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 98304,
+          "sha256": "3193d0171b0ee6c4343280dccf7033de10b972da2a409b3ba915870b4e3dd518",
+          "crc32": 150066699
+        }
+      ]
+    },
+    "rar4_vol_old.rar": {
+      "volumes": [
+        "rar4_vol_old.r00",
+        "rar4_vol_old.r01",
+        "rar4_vol_old.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "bin/x86.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 98304,
+          "sha256": "3193d0171b0ee6c4343280dccf7033de10b972da2a409b3ba915870b4e3dd518",
+          "crc32": 150066699
+        }
+      ]
+    },
+    "rar4_enc_file.rar": {
+      "volumes": [
+        "rar4_enc_file.rar"
+      ],
+      "expectError": "encrypted"
+    },
+    "rar4_enc_headers.rar": {
+      "volumes": [
+        "rar4_enc_headers.rar"
+      ],
+      "expectError": "encrypted"
+    },
+    "rar5_store.rar": {
+      "volumes": [
+        "rar5_store.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        }
+      ]
+    },
+    "rar5_normal.rar": {
+      "volumes": [
+        "rar5_normal.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        }
+      ]
+    },
+    "rar5_solid_best.rar": {
+      "volumes": [
+        "rar5_solid_best.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "text/second.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 163840,
+          "sha256": "92a0a967a8e758fc25474b554b2e1cf18b1af5bec277add640b2e3ee5e9b2a49",
+          "crc32": 1129415128
+        }
+      ]
+    },
+    "rar5_filters.rar": {
+      "volumes": [
+        "rar5_filters.rar"
+      ],
+      "entries": [
+        {
+          "name": "bin/x86.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 98304,
+          "sha256": "3193d0171b0ee6c4343280dccf7033de10b972da2a409b3ba915870b4e3dd518",
+          "crc32": 150066699
+        },
+        {
+          "name": "bin/delta.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 65536,
+          "sha256": "841c925f623dbe27d634fb5862935a194f473aacc680ef1625bb0053c444df77",
+          "crc32": 1761707630
+        }
+      ]
+    },
+    "rar5_blake2.rar": {
+      "volumes": [
+        "rar5_blake2.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "empty.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "crc32": 0
+        },
+        {
+          "name": "emptydir",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "nested/a/b/c.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 880,
+          "sha256": "7b15794ab66c99bda4d763a4196960b60cf194a67ebb96711de91af66dacb4b6",
+          "crc32": 449687040
+        }
+      ]
+    },
+    "rar5_symlink.rar": {
+      "volumes": [
+        "rar5_symlink.rar"
+      ],
+      "entries": [
+        {
+          "name": "target.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 17,
+          "sha256": "353d45f8ff594abee5f169419372c857f23ad31f505a69e069a89c255e0c14ec",
+          "crc32": 129310593
+        },
+        {
+          "name": "link.txt",
+          "isDirectory": false,
+          "isSymlink": true,
+          "size": 0
+        }
+      ]
+    },
+    "rar5_vol.part01.rar": {
+      "volumes": [
+        "rar5_vol.part01.rar",
+        "rar5_vol.part02.rar",
+        "rar5_vol.part03.rar"
+      ],
+      "entries": [
+        {
+          "name": "docs",
+          "isDirectory": true,
+          "isSymlink": false,
+          "size": 0
+        },
+        {
+          "name": "docs/readme.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 438,
+          "sha256": "ae3e8dcf5d1c6efebbaf0f8e703c36a34e085b6128d8a0fe7fcc7881f3bda807",
+          "crc32": 3449830677
+        },
+        {
+          "name": "docs/中文名称.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 240,
+          "sha256": "f2ec76b15dfdbcfcddff03e3b5802c839a5e08eb106b766a55918dd8d5b3299c",
+          "crc32": 1417288864
+        },
+        {
+          "name": "text/big.txt",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 245760,
+          "sha256": "5211be7ddc2ceb27d2caf3008d607ebd4504fa9fe103efa918c99a1059324c64",
+          "crc32": 1105661720
+        },
+        {
+          "name": "bin/x86.bin",
+          "isDirectory": false,
+          "isSymlink": false,
+          "size": 98304,
+          "sha256": "3193d0171b0ee6c4343280dccf7033de10b972da2a409b3ba915870b4e3dd518",
+          "crc32": 150066699
+        }
+      ]
+    },
+    "rar5_enc_file.rar": {
+      "volumes": [
+        "rar5_enc_file.rar"
+      ],
+      "expectError": "encrypted"
+    },
+    "rar5_enc_headers.rar": {
+      "volumes": [
+        "rar5_enc_headers.rar"
+      ],
+      "expectError": "encrypted"
+    },
+    "rar5_corrupt_crc.rar": {
+      "volumes": [
+        "rar5_corrupt_crc.rar"
+      ],
+      "expectError": "crc"
+    }
+  }
+}

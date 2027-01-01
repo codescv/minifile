@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
  */
 object MiniFileOtaRuntime {
     const val APP_ID = "com.minifile.explorer"
-    const val NATIVE_BRIDGE_VERSION = 1
+    const val NATIVE_BRIDGE_VERSION = 2
     const val MANIFEST_URL =
         "https://github.com/codescv/minifile/releases/download/ota-latest/ota-manifest.json"
     const val PUBLIC_KEY_SPKI_BASE64 =

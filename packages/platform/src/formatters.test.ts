@@ -5,6 +5,7 @@ import {
   buildBreadcrumbs,
   formatBytes,
   formatDuration,
+  isArchiveFileName,
   isSameOrDescendantPath,
   isStrictDescendantPath,
   joinVfsChild,
@@ -140,6 +141,14 @@ describe('formatters, sorting, path utilities & TransferTargetValidator', () => 
         targetNode: { isDirectory: true, canWrite: true },
       }),
     ).toEqual({ allowed: true, reason: 'ALLOWED' });
+  });
+
+  it('recognizes zip and rar archive extensions including multi-volume names', () => {
+    expect(isArchiveFileName('bundle.zip')).toBe(true);
+    expect(isArchiveFileName('x.rar')).toBe(true);
+    expect(isArchiveFileName('x.part2.rar')).toBe(true);
+    expect(isArchiveFileName('ARCHIVE.RAR')).toBe(true);
+    expect(isArchiveFileName('notes.txt')).toBe(false);
   });
 
   it('builds breadcrumbs anchored to rootBase', () => {

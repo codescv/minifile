@@ -398,7 +398,7 @@ internal val APP_STRINGS_JA: Map<Str, String> = mapOf(
     Str.PAGE_CONTENT_DESC to "{1} ページ中 {0} ページ目",
 
     // ArchivePreviewScreen
-    Str.ZIP_ENCRYPTED_ERROR to "パスワード保護された ZIP アーカイブは現在サポートされていません。",
+    Str.ZIP_ENCRYPTED_ERROR to "パスワード保護されたアーカイブはサポートされていません。",
     Str.FAILED_READ_ARCHIVE to "アーカイブの読み込みに失敗しました",
     Str.ENTRIES_SUMMARY to "{0} 件 · {1}",
     Str.CLEAR_COUNT to "解除（{0}）",

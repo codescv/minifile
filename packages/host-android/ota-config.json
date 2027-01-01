@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "appId": "com.minifile.explorer",
-  "nativeBridgeVersion": 1,
+  "nativeBridgeVersion": 2,
   "manifestUrl": "https://github.com/codescv/minifile/releases/download/ota-latest/ota-manifest.json",
   "allowedBundleHosts": [
     "github.com",

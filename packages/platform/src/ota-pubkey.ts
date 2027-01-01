@@ -17,7 +17,7 @@ export const MINIFILE_OTA_PUBKEY_SPKI_BASE64 =
 export const MINIFILE_OTA_MANIFEST_URL =
   'https://github.com/codescv/minifile/releases/download/ota-latest/ota-manifest.json';
 
-export const MINIFILE_NATIVE_BRIDGE_VERSION = 1;
+export const MINIFILE_NATIVE_BRIDGE_VERSION = 2;
 
 export const MINIFILE_OTA_ALLOWED_BUNDLE_HOSTS = [
   'github.com',

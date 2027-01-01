@@ -99,6 +99,8 @@ describe('navigation-store (port of MainViewModelBackNavigationTest & UiModelsTe
       { path: `${ROOT}/Books/paper.pdf`, expected: { kind: 'PDF_VIEWER', path: `${ROOT}/Books/paper.pdf` } },
       { path: `${ROOT}/Notes/todo.txt`, expected: { kind: 'TEXT_EDITOR', path: `${ROOT}/Notes/todo.txt` } },
       { path: `${ROOT}/Backups/archive.zip`, expected: { kind: 'ARCHIVE_PREVIEW', path: `${ROOT}/Backups/archive.zip` } },
+      { path: `${ROOT}/Backups/archive.rar`, expected: { kind: 'ARCHIVE_PREVIEW', path: `${ROOT}/Backups/archive.rar` } },
+      { path: `${ROOT}/Backups/archive.part2.rar`, expected: { kind: 'ARCHIVE_PREVIEW', path: `${ROOT}/Backups/archive.part2.rar` } },
     ] as const;
 
     for (const c of cases) {

@@ -398,7 +398,7 @@ internal val APP_STRINGS_ZH: Map<Str, String> = mapOf(
     Str.PAGE_CONTENT_DESC to "第 {0} 页，共 {1} 页",
 
     // ArchivePreviewScreen
-    Str.ZIP_ENCRYPTED_ERROR to "当前版本暂不支持加密的 ZIP 压缩包。",
+    Str.ZIP_ENCRYPTED_ERROR to "暂不支持加密的压缩包。",
     Str.FAILED_READ_ARCHIVE to "读取压缩包失败",
     Str.ENTRIES_SUMMARY to "{0} 个条目 · {1}",
     Str.CLEAR_COUNT to "清除（{0}）",

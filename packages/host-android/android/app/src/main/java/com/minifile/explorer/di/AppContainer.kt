@@ -19,6 +19,7 @@ import com.minifile.explorer.core.model.GDriveAuthMode
 import com.minifile.explorer.core.ops.ChecksumCalculator
 import com.minifile.explorer.core.ops.FileOperations
 import com.minifile.explorer.core.ops.NomediaManager
+import com.minifile.explorer.core.ops.RarArchiver
 import com.minifile.explorer.core.ops.ZipArchiver
 import com.minifile.explorer.core.peer.PeerInfo
 import com.minifile.explorer.core.peer.PeerMerge
@@ -213,6 +214,7 @@ class AppContainer(context: Context) {
     val fileOperations = FileOperations(fileSystem, Clock.SYSTEM)
     val shareImportEngine = ShareImportEngine(fileSystem, mediaScanNotifier)
     val zipArchiver = ZipArchiver(fileSystem)
+    val rarArchiver = RarArchiver(fileSystem)
     val checksumCalculator = ChecksumCalculator(fileSystem)
 
     // Gallery / Photos infrastructure
@@ -332,6 +334,7 @@ class AppContainer(context: Context) {
             fileSystem = fileSystem,
             fileOperations = fileOperations,
             zipArchiver = zipArchiver,
+            rarArchiver = rarArchiver,
             operationRegistry = operationRegistry,
             mediaScanNotifier = mediaScanNotifier,
             googleDriveFileSystem = googleDriveFileSystem,
