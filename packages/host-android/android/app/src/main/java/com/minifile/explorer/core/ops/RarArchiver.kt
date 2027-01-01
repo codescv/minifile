@@ -1,10 +1,12 @@
 package com.minifile.explorer.core.ops
 
 import com.minifile.explorer.core.ops.rar.RarArchiveReader
+import com.minifile.explorer.core.ops.rar.RarByteArena
 import com.minifile.explorer.core.ops.rar.RarEntry
 import com.minifile.explorer.core.vfs.FileSystem
 import com.minifile.explorer.core.vfs.VfsPath
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.io.IOException
 
 /**
@@ -16,7 +18,11 @@ class RarArchiver(
     private val maxEntries: Int = 200_000,
     private val maxExpansionRatio: Long = 20L,
     private val bombBytesThreshold: Long = 2L * 1024 * 1024 * 1024,
+    private val scratchDir: File? = null,
 ) {
+    fun cleanupStaleTempFiles() {
+        RarByteArena.cleanupStaleTempFiles(scratchDir)
+    }
     private val entryWriter = ArchiveEntryWriter(
         fs = fs,
         maxEntries = maxEntries,
@@ -112,6 +118,7 @@ class RarArchiver(
                 runBlocking { resolveSibling(name) != null }
             },
             maxEntries = maxEntries,
+            scratchDir = scratchDir,
         )
     }
 

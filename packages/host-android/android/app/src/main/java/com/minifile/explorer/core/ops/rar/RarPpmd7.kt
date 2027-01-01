@@ -2,12 +2,17 @@
 // PPMd7 (PPMd var.H) codec derived from libarchive/archive_ppmd7.c (Igor Pavlov / Dmitry Shkarin, public domain).
 package com.minifile.explorer.core.ops.rar
 
+import java.io.Closeable
+import java.io.File
+
 /**
  * Pure-JVM offset-based PPMd7 (var.H) decoder with the RAR range decoder (`PpmdRAR_RangeDec`).
- * All contexts, states, and text live in a single flat [ByteArray] heap with 12-byte units.
+ * All contexts, states, and text live in a single flat [RarByteArena] heap with 12-byte units
+ * (on-heap `ByteArray` when `<= 16 MiB`, demand-paged off-heap mmap when larger).
  */
-internal class RarPpmd7(var readByte: () -> Int) {
-    private var base = ByteArray(0)
+internal class RarPpmd7(var readByte: () -> Int) : Closeable {
+    private var base: RarByteArena? = null
+    private var baseSize = 0
     private var memSize = 0
     private var alignOffset = 0
     private var loUnit = 0
@@ -86,27 +91,37 @@ internal class RarPpmd7(var readByte: () -> Int) {
         for (j in 0x40 until 0x100) hb2Flag[j] = 8
     }
 
-    fun alloc(size: Int, maxMemoryBytes: Long): Boolean {
+    fun alloc(size: Int, maxMemoryBytes: Long, scratchDir: File? = null): Boolean {
         if (size < UNIT_SIZE) return false
         if (size.toLong() > maxMemoryBytes) {
-            throw RarUnsupportedException("Dictionary too large for this device")
+            throw RarUnsupportedException(
+                "Dictionary too large for this device (${RarByteArena.formatSize(size.toLong())} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+            )
         }
-        if (base.isEmpty() || memSize != size) {
+        if (base == null || memSize != size) {
             val align = 4 - (size and 3)
             val total = align + size + UNIT_SIZE
             if (total.toLong() > maxMemoryBytes + UNIT_SIZE + 8) {
-                throw RarUnsupportedException("Dictionary too large for this device")
+                throw RarUnsupportedException(
+                    "Dictionary too large for this device (${RarByteArena.formatSize(total.toLong())} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+                )
             }
-            base = try {
-                ByteArray(total)
-            } catch (e: OutOfMemoryError) {
-                throw RarUnsupportedException("Dictionary too large for this device")
-            }
+            close()
+            base = RarByteArena.allocate(total.toLong(), scratchDir)
+            baseSize = total
             alignOffset = align
             memSize = size
             isAllocated = true
         }
         return true
+    }
+
+    override fun close() {
+        base?.close()
+        base = null
+        baseSize = 0
+        memSize = 0
+        isAllocated = false
     }
 
     fun initModel(order: Int) {
@@ -131,31 +146,37 @@ internal class RarPpmd7(var readByte: () -> Int) {
     }
 
     // ---- Little-endian memory helpers ----
-    private fun u8(off: Int): Int = base[off].toInt() and 0xFF
-    private fun s8(off: Int): Byte = base[off]
+    private fun u8(off: Int): Int = base!!.getByte(off).toInt() and 0xFF
+    private fun s8(off: Int): Byte = base!!.getByte(off)
     private fun set8(off: Int, v: Int) {
-        base[off] = v.toByte()
+        base!!.setByte(off, v.toByte())
     }
 
-    private fun u16(off: Int): Int =
-        (base[off].toInt() and 0xFF) or ((base[off + 1].toInt() and 0xFF) shl 8)
+    private fun u16(off: Int): Int {
+        val b = base!!
+        return (b.getByte(off).toInt() and 0xFF) or ((b.getByte(off + 1).toInt() and 0xFF) shl 8)
+    }
 
     private fun set16(off: Int, v: Int) {
-        base[off] = v.toByte()
-        base[off + 1] = (v ushr 8).toByte()
+        val b = base!!
+        b.setByte(off, v.toByte())
+        b.setByte(off + 1, (v ushr 8).toByte())
     }
 
-    private fun u32(off: Int): Int =
-        (base[off].toInt() and 0xFF) or
-            ((base[off + 1].toInt() and 0xFF) shl 8) or
-            ((base[off + 2].toInt() and 0xFF) shl 16) or
-            ((base[off + 3].toInt() and 0xFF) shl 24)
+    private fun u32(off: Int): Int {
+        val b = base!!
+        return (b.getByte(off).toInt() and 0xFF) or
+            ((b.getByte(off + 1).toInt() and 0xFF) shl 8) or
+            ((b.getByte(off + 2).toInt() and 0xFF) shl 16) or
+            ((b.getByte(off + 3).toInt() and 0xFF) shl 24)
+    }
 
     private fun set32(off: Int, v: Int) {
-        base[off] = v.toByte()
-        base[off + 1] = (v ushr 8).toByte()
-        base[off + 2] = (v ushr 16).toByte()
-        base[off + 3] = (v ushr 24).toByte()
+        val b = base!!
+        b.setByte(off, v.toByte())
+        b.setByte(off + 1, (v ushr 8).toByte())
+        b.setByte(off + 2, (v ushr 16).toByte())
+        b.setByte(off + 3, (v ushr 24).toByte())
     }
 
     // Context layout (12 bytes): NumStats u16 @+0, SummFreq u16 @+2, Stats u32 @+4, Suffix u32 @+8
@@ -168,24 +189,26 @@ internal class RarPpmd7(var readByte: () -> Int) {
     }
 
     private fun copyState(dst: Int, src: Int) {
-        base[dst] = base[src]
-        base[dst + 1] = base[src + 1]
-        base[dst + 2] = base[src + 2]
-        base[dst + 3] = base[src + 3]
-        base[dst + 4] = base[src + 4]
-        base[dst + 5] = base[src + 5]
+        val b = base!!
+        b.setByte(dst, b.getByte(src))
+        b.setByte(dst + 1, b.getByte(src + 1))
+        b.setByte(dst + 2, b.getByte(src + 2))
+        b.setByte(dst + 3, b.getByte(src + 3))
+        b.setByte(dst + 4, b.getByte(src + 4))
+        b.setByte(dst + 5, b.getByte(src + 5))
     }
 
-    private fun swapStates(a: Int, b: Int) {
+    private fun swapStates(a: Int, bOff: Int) {
+        val mem = base!!
         for (k in 0 until 6) {
-            val t = base[a + k]
-            base[a + k] = base[b + k]
-            base[b + k] = t
+            val t = mem.getByte(a + k)
+            mem.setByte(a + k, mem.getByte(bOff + k))
+            mem.setByte(bOff + k, t)
         }
     }
 
     private fun mem12Copy(dst: Int, src: Int, numUnits: Int) {
-        System.arraycopy(base, src, base, dst, numUnits * UNIT_SIZE)
+        base!!.copyWithin(src, dst, numUnits * UNIT_SIZE)
     }
 
     private fun insertNode(node: Int, indx: Int) {
@@ -238,7 +261,7 @@ internal class RarPpmd7(var readByte: () -> Int) {
             var nu = u16(n + 2)
             while (true) {
                 val node2 = n + nu * UNIT_SIZE
-                if (node2 + 12 > base.size) break
+                if (node2 + 12 > baseSize) break
                 val nu2 = u16(node2 + 2)
                 val combined = nu + nu2
                 if (u16(node2) != 0 || combined >= 0x10000) break
@@ -559,16 +582,17 @@ internal class RarPpmd7(var readByte: () -> Int) {
     }
 
     private fun rescale() {
+        val mem = base!!
         val stats = u32(minContext + 4)
         var s = foundState
-        val tmp0 = base[s]; val tmp1 = base[s + 1]; val tmp2 = base[s + 2]
-        val tmp3 = base[s + 3]; val tmp4 = base[s + 4]; val tmp5 = base[s + 5]
+        val tmp0 = mem.getByte(s); val tmp1 = mem.getByte(s + 1); val tmp2 = mem.getByte(s + 2)
+        val tmp3 = mem.getByte(s + 3); val tmp4 = mem.getByte(s + 4); val tmp5 = mem.getByte(s + 5)
         while (s != stats) {
             copyState(s, s - 6)
             s -= 6
         }
-        base[s] = tmp0; base[s + 1] = tmp1; base[s + 2] = tmp2
-        base[s + 3] = tmp3; base[s + 4] = tmp4; base[s + 5] = tmp5
+        mem.setByte(s, tmp0); mem.setByte(s + 1, tmp1); mem.setByte(s + 2, tmp2)
+        mem.setByte(s + 3, tmp3); mem.setByte(s + 4, tmp4); mem.setByte(s + 5, tmp5)
 
         var escFreq = u16(minContext + 2) - u8(s + 1)
         val adder = if (orderFall != 0) 1 else 0
@@ -586,14 +610,14 @@ internal class RarPpmd7(var readByte: () -> Int) {
             sumFreq += f
             if (f > u8(s - 5)) {
                 var s1 = s
-                val t0 = base[s1]; val t1 = base[s1 + 1]; val t2 = base[s1 + 2]
-                val t3 = base[s1 + 3]; val t4 = base[s1 + 4]; val t5 = base[s1 + 5]
+                val t0 = mem.getByte(s1); val t1 = mem.getByte(s1 + 1); val t2 = mem.getByte(s1 + 2)
+                val t3 = mem.getByte(s1 + 3); val t4 = mem.getByte(s1 + 4); val t5 = mem.getByte(s1 + 5)
                 do {
                     copyState(s1, s1 - 6)
                     s1 -= 6
                 } while (s1 != stats && f > u8(s1 - 5))
-                base[s1] = t0; base[s1 + 1] = t1; base[s1 + 2] = t2
-                base[s1 + 3] = t3; base[s1 + 4] = t4; base[s1 + 5] = t5
+                mem.setByte(s1, t0); mem.setByte(s1 + 1, t1); mem.setByte(s1 + 2, t2)
+                mem.setByte(s1 + 3, t3); mem.setByte(s1 + 4, t4); mem.setByte(s1 + 5, t5)
             }
         } while (--i > 0)
 

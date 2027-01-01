@@ -1,6 +1,8 @@
 // Decoding algorithm derived from libarchive (https://github.com/libarchive/libarchive), BSD-2-Clause. See THIRD_PARTY_NOTICES.md.
 package com.minifile.explorer.core.ops.rar
 
+import java.io.Closeable
+import java.io.File
 import java.io.InputStream
 import kotlin.math.min
 
@@ -10,7 +12,8 @@ import kotlin.math.min
  */
 internal class Rar5Unpacker(
     private val maxMemoryBytes: Long,
-) {
+    private val scratchDir: File? = null,
+) : Closeable {
     private class FilterInfo(
         val type: Int,
         val blockStart: Long,
@@ -18,10 +21,11 @@ internal class Rar5Unpacker(
         val channels: Int,
     )
 
-    private var window = ByteArray(0)
-    private var windowMask = 0
-    private var windowSize = 0
+    private var window: RarByteArena? = null
+    private var windowMask = 0L
+    private var windowSize = 0L
     private var solidOffset = 0L
+    private var maxWrittenInWindow = 0L
 
     private val bd = RarHuffmanTable(HUFF_BC, 7)
     private val ld = RarHuffmanTable(HUFF_NC, 10)
@@ -29,7 +33,7 @@ internal class Rar5Unpacker(
     private val ldd = RarHuffmanTable(HUFF_LDC, 6)
     private val rd = RarHuffmanTable(HUFF_RC, 7)
 
-    private val distCache = IntArray(4)
+    private val distCache = LongArray(4)
     private var lastLen = 0
     private var tablesLoaded = false
 
@@ -49,35 +53,44 @@ internal class Rar5Unpacker(
     fun ensureWindow(requestedSize: Long) {
         val target = requestedSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
         if (target > maxMemoryBytes) {
-            throw RarUnsupportedException("Dictionary too large for this device")
+            throw RarUnsupportedException(
+                "Dictionary too large for this device (${RarByteArena.formatSize(target)} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+            )
         }
-        val pow2 = nextPow2(target.toInt())
-        if (pow2.toLong() > maxMemoryBytes) {
-            throw RarUnsupportedException("Dictionary too large for this device")
+        val pow2 = nextPow2(target)
+        if (pow2 > maxMemoryBytes) {
+            throw RarUnsupportedException(
+                "Dictionary too large for this device (${RarByteArena.formatSize(pow2)} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+            )
         }
-        if (window.size < pow2) {
-            val newBuf = try {
-                ByteArray(pow2)
-            } catch (e: OutOfMemoryError) {
-                throw RarUnsupportedException("Dictionary too large for this device")
-            }
-            if (window.isNotEmpty()) {
-                val copyLen = min(window.size, newBuf.size)
-                val srcStart = ((solidOffset - copyLen) and windowMask.toLong()).toInt()
-                for (i in 0 until copyLen) {
-                    newBuf[((solidOffset - copyLen + i) and (pow2 - 1).toLong()).toInt()] =
-                        window[(srcStart + i) and windowMask]
+        val old = window
+        if (old == null || windowSize < pow2) {
+            val newArena = RarByteArena.allocate(pow2, scratchDir)
+            try {
+                if (old != null && solidOffset > 0L) {
+                    val copyLen = min(min(windowSize, pow2), solidOffset)
+                    old.copyRingHistoryTo(
+                        target = newArena,
+                        startPos = solidOffset - copyLen,
+                        srcMask = windowMask,
+                        dstMask = pow2 - 1L,
+                        len = copyLen,
+                    )
                 }
+            } catch (t: Throwable) {
+                newArena.close()
+                throw t
             }
-            window = newBuf
+            old?.close()
+            window = newArena
             windowSize = pow2
-            windowMask = pow2 - 1
+            windowMask = pow2 - 1L
         }
     }
 
     fun resetForNewStream() {
         solidOffset = 0L
-        distCache.fill(0)
+        distCache.fill(0L)
         lastLen = 0
         tablesLoaded = false
         filters.clear()
@@ -87,7 +100,21 @@ internal class Rar5Unpacker(
         blockIsLast = false
         inAddr = 0
         bitAddr = 0
-        window.fill(0)
+        val w = window
+        if (w != null && maxWrittenInWindow > 0L) {
+            // Reuse the existing arena (and its VMA) across non-solid entries.
+            w.resetToZero(maxWrittenInWindow)
+        }
+        maxWrittenInWindow = 0L
+    }
+
+    override fun close() {
+        window?.close()
+        window = null
+        windowSize = 0L
+        windowMask = 0L
+        maxWrittenInWindow = 0L
+        blockBuf = ByteArray(0)
     }
 
     fun openEntryStream(
@@ -97,13 +124,24 @@ internal class Rar5Unpacker(
         dictSize: Long,
         windowHint: Long,
     ): InputStream {
+        val effectiveDict = dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
+        val effectiveHint = if (windowHint < 0L) {
+            effectiveDict
+        } else {
+            val clamped = windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
+            val minFilterWindow = min(clamped.coerceAtMost(MAX_FILTER_BLOCK_SIZE) * 2L, effectiveDict)
+            maxOf(clamped, minFilterWindow)
+        }
+        val desired = min(effectiveDict, effectiveHint)
         if (!solid) {
             resetForNewStream()
-            ensureWindow(min(dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong()), windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())))
+            ensureWindow(desired)
         } else {
-            if (window.isEmpty()) {
+            if (window == null) {
                 resetForNewStream()
-                ensureWindow(min(dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong()), windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())))
+                ensureWindow(desired)
+            } else if (desired > windowSize) {
+                ensureWindow(desired)
             }
             filters.clear()
             lastBlockStart = 0L
@@ -407,7 +445,7 @@ internal class Rar5Unpacker(
             val blockLen = parseFilterData()
             val filterType = readConsumeBits(3)
             val blockStart = writePtr + startDelta
-            if (blockLen < 4 || blockLen > 0x400000 || blockLen > (windowSize ushr 1)) {
+            if (blockLen < 4 || blockLen > 0x400000 || blockLen.toLong() > (windowSize ushr 1)) {
                 throw RarCorruptException("Invalid RAR5 filter length: $blockLen")
             }
             if (lastBlockStart != 0L && lastBlockLength != 0 && blockStart < lastBlockStart + lastBlockLength) {
@@ -428,26 +466,24 @@ internal class Rar5Unpacker(
             lastBlockLength = blockLen
         }
 
-        private fun copyString(matchLen: Int, dist: Int) {
-            if (dist <= 0 || dist > windowSize) {
+        private fun copyString(matchLen: Int, dist: Long) {
+            if (dist <= 0L || dist > windowSize) {
                 throw RarCorruptException("Invalid RAR5 match distance: $dist")
             }
             if (unpackedSize >= 0L && (writePtr > unpackedSize || matchLen > unpackedSize - writePtr)) {
                 throw RarCorruptException("Uncompressed RAR5 data exceeds declared size")
             }
-            val mask = windowMask.toLong()
-            var wp = solidOffset + writePtr
-            var rp = wp - dist.toLong()
-            for (i in 0 until matchLen) {
-                window[(wp and mask).toInt()] = window[(rp and mask).toInt()]
-                wp++
-                rp++
-            }
+            val w = window ?: throw RarCorruptException("RAR5 window unallocated")
+            val wp = solidOffset + writePtr
+            w.copyMatch(wp, dist, matchLen, windowMask)
             writePtr += matchLen
+            val endPos = solidOffset + writePtr
+            if (endPos > maxWrittenInWindow) maxWrittenInWindow = endPos
         }
 
         private fun decodeBlockChunk() {
-            val maxGrow = (windowSize ushr 1).toLong()
+            val maxGrow = min(windowSize ushr 1, MAX_CHUNK_GROW_BYTES)
+            val w = window ?: throw RarCorruptException("RAR5 window unallocated")
             while (true) {
                 if (writePtr - lastWritePtr > maxGrow) break
                 if (inAddr > blockSize - 1 || (inAddr == blockSize - 1 && bitAddr >= blockBitSize)) {
@@ -459,42 +495,44 @@ internal class Rar5Unpacker(
                     if (unpackedSize >= 0L && writePtr >= unpackedSize) {
                         throw RarCorruptException("Uncompressed RAR5 data exceeds declared size")
                     }
-                    window[((solidOffset + writePtr) and windowMask.toLong()).toInt()] = num.toByte()
+                    w.setByte((solidOffset + writePtr) and windowMask, num.toByte())
                     writePtr++
+                    val endPos = solidOffset + writePtr
+                    if (endPos > maxWrittenInWindow) maxWrittenInWindow = endPos
                 } else if (num >= 262) {
                     val lenCode = num - 262
                     var matchLen = decodeCodeLength(lenCode)
                     val distSlot = decodeSymbol(dd)
-                    var dist = 1
+                    var dist = 1L
                     val dbits: Int
                     if (distSlot < 4) {
                         dbits = 0
-                        dist += distSlot
+                        dist += distSlot.toLong()
                     } else {
                         dbits = distSlot / 2 - 1
-                        dist += (2 or (distSlot and 1)) shl dbits
+                        dist += (2L or (distSlot and 1).toLong()) shl dbits
                     }
                     if (dbits > 0) {
                         if (dbits >= 4) {
                             if (dbits > 4) {
-                                val add = readBits32()
+                                val add = readBits32().toLong() and 0xFFFFFFFFL
                                 skipBits(dbits - 4)
                                 dist += (add ushr (36 - dbits)) shl 4
                             }
-                            val lowDist = decodeSymbol(ldd)
-                            if (dist < 0 || dist >= Int.MAX_VALUE - lowDist - 1) {
+                            val lowDist = decodeSymbol(ldd).toLong()
+                            if (dist < 0L || dist > MAX_WINDOW_SIZE - lowDist) {
                                 throw RarCorruptException("RAR5 distance overflow")
                             }
                             dist += lowDist
                         } else {
-                            dist += readConsumeBits(dbits)
+                            dist += readConsumeBits(dbits).toLong()
                         }
                     }
-                    if (dist > 0x100) {
+                    if (dist > 0x100L) {
                         matchLen++
-                        if (dist > 0x2000) {
+                        if (dist > 0x2000L) {
                             matchLen++
-                            if (dist > 0x40000) {
+                            if (dist > 0x40000L) {
                                 matchLen++
                             }
                         }
@@ -527,7 +565,8 @@ internal class Rar5Unpacker(
         private fun runFilter(flt: FilterInfo): ByteArray {
             val out = ByteArray(flt.blockLength)
             val base = solidOffset + flt.blockStart
-            val mask = windowMask.toLong()
+            val mask = windowMask
+            val w = window ?: throw RarCorruptException("RAR5 window unallocated")
             when (flt.type) {
                 FILTER_DELTA -> {
                     var srcPos = 0L
@@ -535,7 +574,7 @@ internal class Rar5Unpacker(
                         var prev = 0
                         var dstPos = i
                         while (dstPos < flt.blockLength) {
-                            val b = window[((base + srcPos) and mask).toInt()].toInt() and 0xFF
+                            val b = w.getByte((base + srcPos) and mask).toInt() and 0xFF
                             prev = (prev - b) and 0xFF
                             out[dstPos] = prev.toByte()
                             srcPos++
@@ -584,12 +623,8 @@ internal class Rar5Unpacker(
         }
 
         private fun copyFromWindow(startPos: Long, dst: ByteArray, dstOff: Int, count: Int) {
-            val startIdx = (startPos and windowMask.toLong()).toInt()
-            val first = min(count, windowSize - startIdx)
-            System.arraycopy(window, startIdx, dst, dstOff, first)
-            if (first < count) {
-                System.arraycopy(window, 0, dst, dstOff + first, count - first)
-            }
+            val w = window ?: return
+            w.copyOut(startPos, windowMask, dst, dstOff, count)
         }
     }
 
@@ -606,19 +641,23 @@ internal class Rar5Unpacker(
         buf[off + 3] = (v ushr 24).toByte()
     }
 
-    private fun nextPow2(v: Int): Int {
-        if (v <= 1) return 1
-        var n = v - 1
+    private fun nextPow2(v: Long): Long {
+        if (v <= 1L) return 1L
+        var n = v - 1L
         n = n or (n ushr 1)
         n = n or (n ushr 2)
         n = n or (n ushr 4)
         n = n or (n ushr 8)
         n = n or (n ushr 16)
-        return if (n < 0 || n >= (1 shl 30)) 1 shl 30 else n + 1
+        n = n or (n ushr 32)
+        return if (n < 0L || n >= MAX_WINDOW_SIZE) MAX_WINDOW_SIZE else n + 1L
     }
 
     companion object {
         private const val MIN_WINDOW_SIZE = 256 * 1024
+        private const val MAX_FILTER_BLOCK_SIZE = 4L * 1024L * 1024L
+        private const val MAX_CHUNK_GROW_BYTES = 8L * 1024L * 1024L
+        private const val MAX_WINDOW_SIZE = 4L shl 30
         private const val HUFF_BC = 20
         private const val HUFF_NC = 306
         private const val HUFF_DC = 64

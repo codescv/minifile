@@ -17,6 +17,7 @@ public final class RarArchiveReader: @unchecked Sendable {
     let entries: [RarEntry]
     let totalUnpackedBytes: Int64
     let hasSolidEntries: Bool
+    let hasUnknownSize: Bool
   }
 
   private var cachedScan: ArchiveScan?
@@ -39,10 +40,12 @@ public final class RarArchiveReader: @unchecked Sendable {
   }
 
   public static func defaultMaxMemoryBytes() -> Int64 {
-    let oneGiB: Int64 = 1 << 30
-    let phys = ProcessInfo.processInfo.physicalMemory
-    let quarter = Int64(min(phys / 4, UInt64(oneGiB)))
-    return min(oneGiB, max(32 * 1024 * 1024, quarter))
+    if MemoryLayout<Int>.size >= 8 {
+      // Sparse file-backed mmap supports the full RAR5 v0 dictionary range (128 KiB .. 4 GiB)
+      // without dirtying untouched pages or risking iOS Jetsam termination.
+      return Int64(4) << 30
+    }
+    return 256 * 1024 * 1024
   }
 
   public func list() throws -> [RarEntry] {
@@ -67,7 +70,11 @@ public final class RarArchiveReader: @unchecked Sendable {
     let format = scan.format
     let rar4Unpacker = format == RarFormat.rar4 ? Rar29Unpacker(maxMemoryBytes: maxMemoryBytes) : nil
     let rar5Unpacker = format == RarFormat.rar5 ? Rar5Unpacker(maxMemoryBytes: maxMemoryBytes) : nil
-    let solidWindowHint = max(256 * 1024, scan.totalUnpackedBytes)
+    defer {
+      rar4Unpacker?.close()
+      rar5Unpacker?.close()
+    }
+    let solidWindowHint: Int64 = scan.hasUnknownSize ? -1 : max(256 * 1024, scan.totalUnpackedBytes)
 
     var volumeIndex = 0
     var newStyle = scan.isNewStyle
@@ -187,6 +194,15 @@ public final class RarArchiveReader: @unchecked Sendable {
         let isStored = (format == RarFormat.rar4 && mergedEntry.method == 0x30)
           || (format == RarFormat.rar5 && mergedEntry.method == 0)
 
+        let entryHint: Int64
+        if isSolid || scan.hasSolidEntries {
+          entryHint = solidWindowHint
+        } else if mergedEntry.unpackedSize < 0 {
+          entryHint = -1
+        } else {
+          entryHint = max(256 * 1024, mergedEntry.unpackedSize)
+        }
+
         let rawDecoder: RarEntryDecoder
         if isStored {
           rawDecoder = StoredDecoder(readPacked: readPacked, unpackedSize: mergedEntry.unpackedSize)
@@ -194,13 +210,12 @@ public final class RarArchiveReader: @unchecked Sendable {
           if mergedEntry.unpackVersion != 29 && mergedEntry.unpackVersion != 36 {
             throw RarError.unsupported("Unsupported RAR4 compression version: \(mergedEntry.unpackVersion)")
           }
-          let hint = (isSolid || scan.hasSolidEntries) ? solidWindowHint : max(256 * 1024, mergedEntry.unpackedSize)
           rawDecoder = try rar4Unpacker!.openEntry(
             packedRead: readPacked,
             unpackedSize: mergedEntry.unpackedSize,
             solid: isSolid,
             dictSize: mergedEntry.dictSize,
-            windowHint: hint,
+            windowHint: entryHint,
             hasPackedData: fh.packedSize > 0 || fh.splitAfter,
             consumeSolidTrailer: isSolid || scan.hasSolidEntries
           )
@@ -209,13 +224,12 @@ public final class RarArchiveReader: @unchecked Sendable {
           if algoVer != 0 {
             throw RarError.unsupported("Unsupported RAR5 compression version: \(algoVer)")
           }
-          let hint = (isSolid || scan.hasSolidEntries) ? solidWindowHint : max(256 * 1024, mergedEntry.unpackedSize)
           rawDecoder = try rar5Unpacker!.openEntry(
             packedRead: readPacked,
             unpackedSize: mergedEntry.unpackedSize,
             solid: isSolid,
             dictSize: mergedEntry.dictSize,
-            windowHint: hint
+            windowHint: entryHint
           )
         }
 
@@ -297,6 +311,7 @@ public final class RarArchiveReader: @unchecked Sendable {
     var volumeIndex = 0
     var totalUnpacked: Int64 = 0
     var anySolid = false
+    var anyUnknownSize = false
     var stream = try openAndSkipSignature(name: resolvedFirstName, format: format)
     defer { stream.close() }
 
@@ -314,7 +329,8 @@ public final class RarArchiveReader: @unchecked Sendable {
         if !hasNext {
           let scan = ArchiveScan(
             format: format, isNewStyle: newStyle, entries: entries,
-            totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid
+            totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid,
+            hasUnknownSize: anyUnknownSize
           )
           cachedScan = scan
           return scan
@@ -325,7 +341,8 @@ public final class RarArchiveReader: @unchecked Sendable {
         if resolveVolumeURL(nextName) == nil {
           let scan = ArchiveScan(
             format: format, isNewStyle: newStyle, entries: entries,
-            totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid
+            totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid,
+            hasUnknownSize: anyUnknownSize
           )
           cachedScan = scan
           return scan
@@ -346,7 +363,12 @@ public final class RarArchiveReader: @unchecked Sendable {
             throw RarError.corrupt("Archive exceeds maximum entry count (\(maxEntries))")
           }
           entries.append(fh.entry)
-          if fh.entry.unpackedSize > 0 { totalUnpacked &+= fh.entry.unpackedSize }
+          if fh.entry.unpackedSize > 0 {
+            let (sum, ovf) = totalUnpacked.addingReportingOverflow(fh.entry.unpackedSize)
+            totalUnpacked = ovf ? Int64.max : sum
+          } else if fh.entry.unpackedSize < 0 {
+            anyUnknownSize = true
+          }
           if fh.entry.solid { anySolid = true }
         }
         try stream.seek(to: nextOffset)
@@ -355,7 +377,8 @@ public final class RarArchiveReader: @unchecked Sendable {
 
     let scan = ArchiveScan(
       format: format, isNewStyle: newStyle, entries: entries,
-      totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid
+      totalUnpackedBytes: totalUnpacked, hasSolidEntries: anySolid,
+      hasUnknownSize: anyUnknownSize
     )
     cachedScan = scan
     return scan

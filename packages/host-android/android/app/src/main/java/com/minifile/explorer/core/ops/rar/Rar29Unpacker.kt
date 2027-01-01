@@ -1,6 +1,8 @@
 // Decoding algorithm derived from libarchive (https://github.com/libarchive/libarchive), BSD-2-Clause. See THIRD_PARTY_NOTICES.md.
 package com.minifile.explorer.core.ops.rar
 
+import java.io.Closeable
+import java.io.File
 import java.io.InputStream
 import kotlin.math.min
 
@@ -11,7 +13,8 @@ import kotlin.math.min
  */
 internal class Rar29Unpacker(
     private val maxMemoryBytes: Long,
-) {
+    private val scratchDir: File? = null,
+) : Closeable {
     private var window = ByteArray(0)
     private var windowMask = 0
     private var windowSize = 0
@@ -43,17 +46,23 @@ internal class Rar29Unpacker(
     fun ensureWindow(requestedSize: Long) {
         val target = requestedSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
         if (target > maxMemoryBytes) {
-            throw RarUnsupportedException("Dictionary too large for this device")
+            throw RarUnsupportedException(
+                "Dictionary too large for this device (${RarByteArena.formatSize(target)} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+            )
         }
         val pow2 = nextPow2(target.toInt())
         if (pow2.toLong() > maxMemoryBytes) {
-            throw RarUnsupportedException("Dictionary too large for this device")
+            throw RarUnsupportedException(
+                "Dictionary too large for this device (${RarByteArena.formatSize(pow2.toLong())} requested, limit ${RarByteArena.formatSize(maxMemoryBytes)})",
+            )
         }
         if (window.size < pow2) {
             val newBuf = try {
                 ByteArray(pow2)
             } catch (e: OutOfMemoryError) {
-                throw RarUnsupportedException("Dictionary too large for this device")
+                throw RarUnsupportedException(
+                    "Dictionary too large for this device (${RarByteArena.formatSize(pow2.toLong())})",
+                )
             }
             if (window.isNotEmpty()) {
                 // Preserve prior solid history (rarely resized mid-solid, but safe)
@@ -83,19 +92,33 @@ internal class Rar29Unpacker(
         ppmdValid = false
         ppmdEscape = 2
         ppmdEod = false
+        ppmd?.close()
         ppmd = null
         filters.reset()
         window.fill(0)
     }
 
+    override fun close() {
+        ppmd?.close()
+        ppmd = null
+        window = ByteArray(0)
+        windowSize = 0
+        windowMask = 0
+    }
+
     fun prepareEntry(solid: Boolean, dictSize: Long, windowHint: Long) {
+        val effectiveDict = dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
+        val effectiveHint = if (windowHint < 0L) effectiveDict else windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())
+        val desired = min(effectiveDict, effectiveHint)
         if (!solid) {
             resetForNewStream()
-            ensureWindow(min(dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong()), windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())))
+            ensureWindow(desired)
         } else {
             if (window.isEmpty()) {
                 resetForNewStream()
-                ensureWindow(min(dictSize.coerceAtLeast(MIN_WINDOW_SIZE.toLong()), windowHint.coerceAtLeast(MIN_WINDOW_SIZE.toLong())))
+                ensureWindow(desired)
+            } else if (desired > windowSize.toLong()) {
+                ensureWindow(desired)
             }
             // Carry over window, oldOffset, lengthTable, ppmd model, and startNewTable/isPpmdBlock flags
             ppmdEod = false
@@ -147,15 +170,22 @@ internal class Rar29Unpacker(
                 if (memBytes <= 0) {
                     throw RarCorruptException("Invalid RAR PPMd memory size")
                 }
+                ppmd?.close()
+                ppmd = null
                 val decoder = RarPpmd7 { br.readAlignedByte() }
-                decoder.alloc(memBytes, maxMemoryBytes)
-                if (hasCustomEsc) decoder.initEsc = customEsc
-                decoder.initModel(maxOrder)
-                if (!decoder.initRangeDecoder()) {
-                    throw RarCorruptException("Failed to initialize RAR PPMd range decoder")
+                try {
+                    decoder.alloc(memBytes, maxMemoryBytes, scratchDir)
+                    if (hasCustomEsc) decoder.initEsc = customEsc
+                    decoder.initModel(maxOrder)
+                    if (!decoder.initRangeDecoder()) {
+                        throw RarCorruptException("Failed to initialize RAR PPMd range decoder")
+                    }
+                    ppmd = decoder
+                    ppmdValid = true
+                } catch (t: Throwable) {
+                    decoder.close()
+                    throw t
                 }
-                ppmd = decoder
-                ppmdValid = true
             } else {
                 val decoder = ppmd
                 if (!ppmdValid || decoder == null) {

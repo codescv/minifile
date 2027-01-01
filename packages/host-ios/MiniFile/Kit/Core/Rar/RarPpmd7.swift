@@ -5,6 +5,7 @@ import Foundation
 final class RarPpmd7: @unchecked Sendable {
   var readByte: () throws -> Int
 
+  private var backingBuffer: RarWindowBuffer?
   private var base: UnsafeMutablePointer<UInt8>?
   private var baseCount = 0
   private var memSize = 0
@@ -102,7 +103,8 @@ final class RarPpmd7: @unchecked Sendable {
   }
 
   deinit {
-    base?.deallocate()
+    backingBuffer?.close()
+    backingBuffer = nil
     base = nil
   }
 
@@ -111,18 +113,27 @@ final class RarPpmd7: @unchecked Sendable {
       throw RarError.corrupt("PPMd memory size too small")
     }
     if Int64(size) > maxMemoryBytes {
-      throw RarError.unsupported("Dictionary too large for this device")
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(Int64(size))) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+      )
     }
     if base == nil || memSize != size {
       let align = 4 - (size & 3)
       let total = align + size + RarPpmd7.unitSize
       if Int64(total) > maxMemoryBytes + Int64(RarPpmd7.unitSize) + 8 {
-        throw RarError.unsupported("Dictionary too large for this device")
+        throw RarError.unsupported(
+          "Dictionary too large for this device (\(RarWindowBuffer.formatSize(Int64(total))) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+        )
       }
-      base?.deallocate()
-      let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: total)
-      ptr.initialize(repeating: 0, count: total)
-      base = ptr
+      backingBuffer?.close()
+      backingBuffer = nil
+      base = nil
+      baseCount = 0
+      memSize = 0
+      isAllocated = false
+      let buf = try RarWindowBuffer.allocate(capacity: total)
+      backingBuffer = buf
+      base = buf.ptr
       baseCount = total
       alignOffset = align
       memSize = size

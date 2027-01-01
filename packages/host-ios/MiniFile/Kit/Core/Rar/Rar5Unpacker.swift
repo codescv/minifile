@@ -10,6 +10,9 @@ final class Rar5Unpacker: @unchecked Sendable {
   }
 
   private static let minWindowSize = 256 * 1024
+  private static let maxFilterBlockSize: Int64 = 4 * 1024 * 1024
+  private static let maxChunkGrowBytes: Int64 = 8 * 1024 * 1024
+  private static let maxWindowSize: Int64 = Int64(4) << 30
   private static let huffBC = 20
   private static let huffNC = 306
   private static let huffDC = 64
@@ -23,10 +26,12 @@ final class Rar5Unpacker: @unchecked Sendable {
   private static let filterArm = 3
 
   private let maxMemoryBytes: Int64
+  private var windowBuffer: RarWindowBuffer?
   private var window: UnsafeMutablePointer<UInt8>?
-  private var windowSize = 0
-  private var windowMask = 0
+  private var windowSize: Int64 = 0
+  private var windowMask: Int64 = 0
   private var solidOffset: Int64 = 0
+  private var maxWrittenInWindow: Int64 = 0
 
   private let bd = RarHuffmanTable(size: huffBC, quickBits: 7)
   private let ld = RarHuffmanTable(size: huffNC, quickBits: 10)
@@ -34,7 +39,7 @@ final class Rar5Unpacker: @unchecked Sendable {
   private let ldd = RarHuffmanTable(size: huffLDC, quickBits: 6)
   private let rd = RarHuffmanTable(size: huffRC, quickBits: 7)
 
-  private var distCache = [Int](repeating: 0, count: 4)
+  private var distCache = [Int64](repeating: 0, count: 4)
   private var lastLen = 0
   private var tablesLoaded = false
 
@@ -55,11 +60,20 @@ final class Rar5Unpacker: @unchecked Sendable {
   }
 
   deinit {
-    window?.deallocate()
-    window = nil
+    close()
   }
 
-  private func nextPow2(_ v: Int) -> Int {
+  func close() {
+    windowBuffer?.close()
+    windowBuffer = nil
+    window = nil
+    windowSize = 0
+    windowMask = 0
+    maxWrittenInWindow = 0
+    blockBuf.removeAll(keepingCapacity: false)
+  }
+
+  private func nextPow2(_ v: Int64) -> Int64 {
     if v <= 1 { return 1 }
     var n = v - 1
     n |= n &>> 1
@@ -67,32 +81,48 @@ final class Rar5Unpacker: @unchecked Sendable {
     n |= n &>> 4
     n |= n &>> 8
     n |= n &>> 16
-    return (n < 0 || n >= (1 &<< 30)) ? (1 &<< 30) : (n + 1)
+    n |= n &>> 32
+    return (n < 0 || n >= Rar5Unpacker.maxWindowSize) ? Rar5Unpacker.maxWindowSize : (n + 1)
   }
 
   private func ensureWindow(_ requestedSize: Int64) throws {
     let target = max(Int64(Rar5Unpacker.minWindowSize), requestedSize)
     if target > maxMemoryBytes {
-      throw RarError.unsupported("Dictionary too large for this device")
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(target)) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+      )
     }
-    let pow2 = nextPow2(Int(target))
-    if Int64(pow2) > maxMemoryBytes {
-      throw RarError.unsupported("Dictionary too large for this device")
+    let pow2 = nextPow2(target)
+    if pow2 > maxMemoryBytes {
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(pow2)) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+      )
     }
-    if window == nil || windowSize < pow2 {
-      let newPtr = UnsafeMutablePointer<UInt8>.allocate(capacity: pow2)
-      newPtr.initialize(repeating: 0, count: pow2)
-      if let oldPtr = window {
-        let copyLen = min(windowSize, pow2)
-        let oldMask64 = Int64(windowMask)
-        let newMask64 = Int64(pow2 - 1)
-        let start = solidOffset &- Int64(copyLen)
-        for i in 0..<copyLen {
-          let p = start &+ Int64(i)
-          newPtr[Int(p & newMask64)] = oldPtr[Int(p & oldMask64)]
+    guard pow2 <= Int64(Int.max) else {
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(pow2)))"
+      )
+    }
+    if windowBuffer == nil || windowSize < pow2 {
+      let newBuf = try RarWindowBuffer.allocate(capacity: Int(pow2))
+      let newPtr = newBuf.ptr
+      if let oldBuf = windowBuffer {
+        if solidOffset > 0 {
+          let copyLen = min(min(windowSize, pow2), solidOffset)
+          let oldPtr = oldBuf.ptr
+          let oldMask64 = windowMask
+          let newMask64 = pow2 - 1
+          let start = solidOffset &- copyLen
+          var i: Int64 = 0
+          while i < copyLen {
+            let p = start &+ i
+            newPtr[Int(p & newMask64)] = oldPtr[Int(p & oldMask64)]
+            i += 1
+          }
         }
-        oldPtr.deallocate()
+        oldBuf.close()
       }
+      windowBuffer = newBuf
       window = newPtr
       windowSize = pow2
       windowMask = pow2 - 1
@@ -111,9 +141,10 @@ final class Rar5Unpacker: @unchecked Sendable {
     blockIsLast = false
     inAddr = 0
     bitAddr = 0
-    if let w = window {
-      w.initialize(repeating: 0, count: windowSize)
+    if let buf = windowBuffer, maxWrittenInWindow > 0 {
+      buf.resetToZero(maxWritten: Int(min(maxWrittenInWindow, windowSize)))
     }
+    maxWrittenInWindow = 0
   }
 
   func openEntry(
@@ -123,14 +154,26 @@ final class Rar5Unpacker: @unchecked Sendable {
     dictSize: Int64,
     windowHint: Int64
   ) throws -> RarEntryDecoder {
-    let desired = min(
-      max(Int64(Rar5Unpacker.minWindowSize), dictSize),
-      max(Int64(Rar5Unpacker.minWindowSize), windowHint)
-    )
-    if !solid || window == nil {
+    let effectiveDict = max(Int64(Rar5Unpacker.minWindowSize), dictSize)
+    let effectiveHint: Int64
+    if windowHint < 0 {
+      effectiveHint = effectiveDict
+    } else {
+      let clamped = max(Int64(Rar5Unpacker.minWindowSize), windowHint)
+      let minFilterWindow = min(min(clamped, Rar5Unpacker.maxFilterBlockSize) &* 2, effectiveDict)
+      effectiveHint = max(clamped, minFilterWindow)
+    }
+    let desired = min(effectiveDict, effectiveHint)
+    if !solid {
       resetForNewStream()
       try ensureWindow(desired)
     } else {
+      if windowBuffer == nil {
+        resetForNewStream()
+        try ensureWindow(desired)
+      } else if desired > windowSize {
+        try ensureWindow(desired)
+      }
       filters.removeAll()
       lastBlockStart = 0
       lastBlockLength = 0
@@ -447,7 +490,7 @@ final class Rar5Unpacker: @unchecked Sendable {
       let blockLenU32 = try parseFilterData()
       let filterType = try readConsumeBits(3)
       let blockStart = writePtr &+ startDelta
-      if blockLenU32 < 4 || blockLenU32 > 0x40_0000 || blockLenU32 > UInt32(owner.windowSize &>> 1) {
+      if blockLenU32 < 4 || blockLenU32 > 0x40_0000 || Int64(blockLenU32) > (owner.windowSize &>> 1) {
         throw RarError.corrupt("Invalid RAR5 filter length: \(blockLenU32)")
       }
       let blockLen = Int(blockLenU32)
@@ -465,7 +508,7 @@ final class Rar5Unpacker: @unchecked Sendable {
       owner.lastBlockLength = blockLen
     }
 
-    private func copyString(matchLen: Int, dist: Int) throws {
+    private func copyString(matchLen: Int, dist: Int64) throws {
       guard let w = owner.window else { throw RarError.corrupt("RAR5 window unallocated") }
       if dist <= 0 || dist > owner.windowSize {
         throw RarError.corrupt("Invalid RAR5 match distance: \(dist)")
@@ -473,21 +516,23 @@ final class Rar5Unpacker: @unchecked Sendable {
       if unpackedSize >= 0 && (writePtr > unpackedSize || Int64(matchLen) > unpackedSize - writePtr) {
         throw RarError.corrupt("Uncompressed RAR5 data exceeds declared size")
       }
-      let mask = Int64(owner.windowMask)
+      let mask = owner.windowMask
       var wp = owner.solidOffset &+ writePtr
-      var rp = wp &- Int64(dist)
+      var rp = wp &- dist
       for _ in 0..<matchLen {
         w[Int(wp & mask)] = w[Int(rp & mask)]
         wp &+= 1
         rp &+= 1
       }
       writePtr &+= Int64(matchLen)
+      let endPos = owner.solidOffset &+ writePtr
+      if endPos > owner.maxWrittenInWindow { owner.maxWrittenInWindow = endPos }
     }
 
     private func decodeBlockChunk() throws {
-      let maxGrow = Int64(owner.windowSize &>> 1)
+      let maxGrow = min(owner.windowSize &>> 1, Rar5Unpacker.maxChunkGrowBytes)
       guard let w = owner.window else { throw RarError.corrupt("RAR5 window unallocated") }
-      let mask = Int64(owner.windowMask)
+      let mask = owner.windowMask
       while true {
         if writePtr &- lastWritePtr > maxGrow { break }
         if owner.inAddr > owner.blockSize - 1 || (owner.inAddr == owner.blockSize - 1 && owner.bitAddr >= owner.blockBitSize) {
@@ -501,35 +546,37 @@ final class Rar5Unpacker: @unchecked Sendable {
           }
           w[Int((owner.solidOffset &+ writePtr) & mask)] = UInt8(num)
           writePtr &+= 1
+          let endPos = owner.solidOffset &+ writePtr
+          if endPos > owner.maxWrittenInWindow { owner.maxWrittenInWindow = endPos }
         } else if num >= 262 {
           var matchLen = try decodeCodeLength(num - 262)
           let distSlot = try decodeSymbol(owner.dd)
-          var dist = 1
+          var dist: Int64 = 1
           let dbits: Int
           if distSlot < 4 {
             dbits = 0
-            dist += distSlot
+            dist += Int64(distSlot)
           } else {
             dbits = distSlot / 2 - 1
-            dist &+= Int((UInt32(2 | (distSlot & 1))) &<< UInt32(dbits))
+            dist &+= Int64(UInt64(2 | (distSlot & 1)) &<< UInt64(dbits))
           }
           if dbits > 0 {
             if dbits >= 4 {
               if dbits > 4 {
                 let add = try readBits32()
                 skipBits(dbits - 4)
-                let shifted = (add &>> UInt32(36 - dbits)) &<< 4
-                let (d2, ovf1) = dist.addingReportingOverflow(Int(shifted))
+                let shifted = (UInt64(add) &>> UInt64(36 - dbits)) &<< 4
+                let (d2, ovf1) = dist.addingReportingOverflow(Int64(shifted))
                 if ovf1 || d2 < 0 { throw RarError.corrupt("RAR5 distance overflow") }
                 dist = d2
               }
-              let lowDist = try decodeSymbol(owner.ldd)
-              if dist < 0 || dist >= Int.max - lowDist - 1 {
+              let lowDist = Int64(try decodeSymbol(owner.ldd))
+              if dist < 0 || dist > Rar5Unpacker.maxWindowSize - lowDist {
                 throw RarError.corrupt("RAR5 distance overflow")
               }
               dist += lowDist
             } else {
-              dist &+= try readConsumeBits(dbits)
+              dist &+= Int64(try readConsumeBits(dbits))
             }
           }
           if dist > 0x100 {
@@ -571,7 +618,7 @@ final class Rar5Unpacker: @unchecked Sendable {
       guard let w = owner.window else { throw RarError.corrupt("RAR5 window unallocated") }
       var out = [UInt8](repeating: 0, count: flt.blockLength)
       let base = owner.solidOffset &+ flt.blockStart
-      let mask = Int64(owner.windowMask)
+      let mask = owner.windowMask
       switch flt.type {
       case Rar5Unpacker.filterDelta:
         var srcPos: Int64 = 0
@@ -631,8 +678,8 @@ final class Rar5Unpacker: @unchecked Sendable {
 
     private func copyFromWindow(startPos: Int64, dst: UnsafeMutablePointer<UInt8>, count: Int) {
       guard let w = owner.window else { return }
-      let startIdx = Int(startPos & Int64(owner.windowMask))
-      let first = min(count, owner.windowSize - startIdx)
+      let startIdx = Int(startPos & owner.windowMask)
+      let first = min(count, Int(owner.windowSize) - startIdx)
       memcpy(dst, w + startIdx, first)
       if first < count {
         memcpy(dst + first, w, count - first)

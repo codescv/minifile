@@ -1,6 +1,6 @@
 {
   "name": "@minifile/host-ios",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "MiniFile (Files) iOS zero-CocoaPods Swift Capacitor 8 host (iOS 17.0+).",
   "license": "MIT",
   "type": "module",

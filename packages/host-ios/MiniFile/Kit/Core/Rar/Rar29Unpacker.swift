@@ -69,8 +69,15 @@ final class Rar29Unpacker: @unchecked Sendable {
   }
 
   deinit {
+    close()
+  }
+
+  func close() {
+    ppmd = nil
     window?.deallocate()
     window = nil
+    windowSize = 0
+    windowMask = 0
   }
 
   private func nextPow2(_ v: Int) -> Int {
@@ -87,11 +94,15 @@ final class Rar29Unpacker: @unchecked Sendable {
   private func ensureWindow(_ requestedSize: Int64) throws {
     let target = max(Int64(Rar29Unpacker.minWindowSize), requestedSize)
     if target > maxMemoryBytes {
-      throw RarError.unsupported("Dictionary too large for this device")
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(target)) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+      )
     }
     let pow2 = nextPow2(Int(target))
     if Int64(pow2) > maxMemoryBytes {
-      throw RarError.unsupported("Dictionary too large for this device")
+      throw RarError.unsupported(
+        "Dictionary too large for this device (\(RarWindowBuffer.formatSize(Int64(pow2))) requested, limit \(RarWindowBuffer.formatSize(maxMemoryBytes)))"
+      )
     }
     if window == nil || windowSize < pow2 {
       let newPtr = UnsafeMutablePointer<UInt8>.allocate(capacity: pow2)
@@ -134,14 +145,16 @@ final class Rar29Unpacker: @unchecked Sendable {
   }
 
   private func prepareEntry(solid: Bool, dictSize: Int64, windowHint: Int64) throws {
-    let desired = min(
-      max(Int64(Rar29Unpacker.minWindowSize), dictSize),
-      max(Int64(Rar29Unpacker.minWindowSize), windowHint)
-    )
+    let effectiveDict = max(Int64(Rar29Unpacker.minWindowSize), dictSize)
+    let effectiveHint = windowHint < 0 ? effectiveDict : max(Int64(Rar29Unpacker.minWindowSize), windowHint)
+    let desired = min(effectiveDict, effectiveHint)
     if !solid || window == nil {
       resetForNewStream()
       try ensureWindow(desired)
     } else {
+      if desired > Int64(windowSize) {
+        try ensureWindow(desired)
+      }
       ppmdEod = false
       let basePos = writePos
       filters.reset()
@@ -188,6 +201,8 @@ final class Rar29Unpacker: @unchecked Sendable {
         if maxOrder > 16 { maxOrder = 16 + (maxOrder - 16) * 3 }
         if maxOrder == 1 { throw RarError.corrupt("Invalid RAR PPMd order 1") }
         if memBytes <= 0 { throw RarError.corrupt("Invalid RAR PPMd memory size") }
+        ppmd = nil
+        ppmdValid = false
         let dec = RarPpmd7(readByte: { try br.readAlignedByte() })
         try dec.alloc(size: memBytes, maxMemoryBytes: maxMemoryBytes)
         if hasCustomEsc { dec.initEsc = customEsc }

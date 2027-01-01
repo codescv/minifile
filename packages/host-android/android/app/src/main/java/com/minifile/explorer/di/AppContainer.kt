@@ -214,7 +214,10 @@ class AppContainer(context: Context) {
     val fileOperations = FileOperations(fileSystem, Clock.SYSTEM)
     val shareImportEngine = ShareImportEngine(fileSystem, mediaScanNotifier)
     val zipArchiver = ZipArchiver(fileSystem)
-    val rarArchiver = RarArchiver(fileSystem)
+    val rarArchiver = RarArchiver(
+        fs = fileSystem,
+        scratchDir = File(appContext.cacheDir, "rar_window"),
+    ).also { it.cleanupStaleTempFiles() }
     val checksumCalculator = ChecksumCalculator(fileSystem)
 
     // Gallery / Photos infrastructure

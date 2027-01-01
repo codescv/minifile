@@ -1,6 +1,7 @@
 // Decoding algorithm derived from libarchive (https://github.com/libarchive/libarchive), BSD-2-Clause. See THIRD_PARTY_NOTICES.md.
 package com.minifile.explorer.core.ops.rar
 
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import kotlin.math.min
@@ -17,6 +18,7 @@ class RarArchiveReader(
     private val volumeExists: (name: String) -> Boolean,
     private val maxEntries: Int = 200_000,
     private val maxMemoryBytes: Long = defaultMaxMemoryBytes(),
+    private val scratchDir: File? = null,
 ) {
     private val resolvedFirstName: String = run {
         val candidateFirst = RarVolumeNaming.firstVolumeName(openedVolumeName)
@@ -33,6 +35,7 @@ class RarArchiveReader(
         val entries: List<RarEntry>,
         val totalUnpackedBytes: Long,
         val hasSolidEntries: Boolean,
+        val hasUnknownSize: Boolean,
     )
 
     private var cachedScan: ArchiveScan? = null
@@ -57,23 +60,25 @@ class RarArchiveReader(
         if (wantedIndices.isEmpty()) return@wrapErrors
 
         val format = scan.format
-        val rar4Unpacker = if (format == RarFormat.RAR4) Rar29Unpacker(maxMemoryBytes) else null
-        val rar5Unpacker = if (format == RarFormat.RAR5) Rar5Unpacker(maxMemoryBytes) else null
-        val solidWindowHint = scan.totalUnpackedBytes.coerceAtLeast(256L * 1024L)
+        val rar4Unpacker = if (format == RarFormat.RAR4) Rar29Unpacker(maxMemoryBytes, scratchDir) else null
+        val rar5Unpacker = if (format == RarFormat.RAR5) Rar5Unpacker(maxMemoryBytes, scratchDir) else null
+        val solidWindowHint = if (scan.hasUnknownSize) -1L else scan.totalUnpackedBytes.coerceAtLeast(256L * 1024L)
 
         var volumeIndex = 0
         var currentVolName = resolvedFirstName
         var newStyle = scan.isNewStyle
-        var stream = openAndSkipSignature(currentVolName, format)
+        var stream: RarVolumeStream? = null
         var entryIndex = -1
         var anySolidSeen = false
         val discardBuf = ByteArray(32 * 1024)
 
         try {
+            stream = openAndSkipSignature(currentVolName, format)
             while (true) {
+                val activeStream = stream!!
                 if (entryIndex >= lastWantedIndex && lastWantedIndex >= 0) break
 
-                val block = RarHeaderReader.readNextBlock(format, stream)
+                val block = RarHeaderReader.readNextBlock(format, activeStream)
                 if (block == null) {
                     // Implicit volume transition if no ENDARC was found
                     break
@@ -84,11 +89,12 @@ class RarArchiveReader(
                         if (format == RarFormat.RAR4) {
                             newStyle = block.header.isNewNumbering
                         }
-                        stream.seekTo(block.nextOffset)
+                        activeStream.seekTo(block.nextOffset)
                     }
                     is RarParsedBlock.EndArc -> {
                         if (!block.hasNextVolume) return@wrapErrors
-                        stream.close()
+                        activeStream.close()
+                        stream = null
                         volumeIndex++
                         currentVolName = RarVolumeNaming.volumeName(resolvedFirstName, volumeIndex, newStyle)
                         if (!volumeExists(currentVolName)) {
@@ -97,13 +103,13 @@ class RarArchiveReader(
                         stream = openAndSkipSignature(currentVolName, format)
                     }
                     is RarParsedBlock.Skip -> {
-                        stream.seekTo(block.nextOffset)
+                        activeStream.seekTo(block.nextOffset)
                     }
                     is RarParsedBlock.File -> {
                         val fh = block.header
                         if (fh.splitBefore) {
                             // Continuation block encountered out of order; skip past it
-                            stream.seekTo(block.nextOffset)
+                            activeStream.seekTo(block.nextOffset)
                             continue
                         }
                         entryIndex++
@@ -116,7 +122,7 @@ class RarArchiveReader(
                         if (mergedEntry.solid) anySolidSeen = true
 
                         if (mergedEntry.isDirectory || mergedEntry.isSymlink) {
-                            stream.seekTo(block.nextOffset)
+                            activeStream.seekTo(block.nextOffset)
                             if (isWanted) {
                                 visitor(mergedEntry, null)
                             }
@@ -127,22 +133,24 @@ class RarArchiveReader(
                         val mustDecodeForSolid = scan.hasSolidEntries && entryIndex < lastWantedIndex
                         if (!isWanted && !mustDecodeForSolid) {
                             if (!fh.splitAfter) {
-                                stream.seekTo(block.nextOffset)
+                                activeStream.seekTo(block.nextOffset)
                             } else {
                                 // Advance across continuation volumes until last part
-                                var curStream = stream
+                                var curStream = activeStream
                                 var curNext = block.nextOffset
                                 var curSplitAfter = fh.splitAfter
                                 var curVolIdx = volumeIndex
                                 while (curSplitAfter) {
                                     curStream.seekTo(curNext)
                                     curStream.close()
+                                    stream = null
                                     curVolIdx++
                                     val nextName = RarVolumeNaming.volumeName(resolvedFirstName, curVolIdx, newStyle)
                                     if (!volumeExists(nextName)) {
                                         throw RarMissingVolumeException(nextName)
                                     }
                                     curStream = openAndSkipSignature(nextName, format)
+                                    stream = curStream
                                     val cont = advanceToSplitContinuation(format, curStream) { ns -> newStyle = ns }
                                         ?: throw RarCorruptException("Missing continuation header in $nextName")
                                     curNext = cont.nextOffset
@@ -151,13 +159,13 @@ class RarArchiveReader(
                                 stream = curStream
                                 volumeIndex = curVolIdx
                                 currentVolName = RarVolumeNaming.volumeName(resolvedFirstName, volumeIndex, newStyle)
-                                stream.seekTo(curNext)
+                                curStream.seekTo(curNext)
                             }
                             continue
                         }
 
                         // Build multi-volume packed data reader
-                        var curStream = stream
+                        var curStream = activeStream
                         var curRemaining = fh.packedSize
                         var curSplitAfter = fh.splitAfter
                         var curVolIdx = volumeIndex
@@ -183,12 +191,14 @@ class RarArchiveReader(
                                 // Switch to next volume for split continuation
                                 curStream.seekTo(curNextOffset)
                                 curStream.close()
+                                stream = null
                                 curVolIdx++
                                 val nextName = RarVolumeNaming.volumeName(resolvedFirstName, curVolIdx, newStyle)
                                 if (!volumeExists(nextName)) {
                                     throw RarMissingVolumeException(nextName)
                                 }
                                 curStream = openAndSkipSignature(nextName, format)
+                                stream = curStream
                                 val cont = advanceToSplitContinuation(format, curStream) { ns -> newStyle = ns }
                                     ?: throw RarCorruptException("Missing continuation header in $nextName")
                                 curRemaining = cont.header.packedSize
@@ -205,6 +215,14 @@ class RarArchiveReader(
                             else -> false
                         }
 
+                        val entryHint = if (isSolid || scan.hasSolidEntries) {
+                            solidWindowHint
+                        } else if (mergedEntry.unpackedSize < 0L) {
+                            -1L
+                        } else {
+                            mergedEntry.unpackedSize.coerceAtLeast(256L * 1024L)
+                        }
+
                         val rawStream: InputStream = if (isStored()) {
                             StoredEntryStream(::readPacked, mergedEntry.unpackedSize)
                         } else if (format == RarFormat.RAR4) {
@@ -213,13 +231,12 @@ class RarArchiveReader(
                                     "Unsupported RAR4 compression version: ${mergedEntry.unpackVersion}",
                                 )
                             }
-                            val hint = if (isSolid || scan.hasSolidEntries) solidWindowHint else mergedEntry.unpackedSize.coerceAtLeast(256L * 1024L)
                             rar4Unpacker!!.openEntryStream(
                                 packedRead = ::readPacked,
                                 unpackedSize = mergedEntry.unpackedSize,
                                 solid = isSolid,
                                 dictSize = mergedEntry.dictSize,
-                                windowHint = hint,
+                                windowHint = entryHint,
                                 hasPackedData = fh.packedSize > 0L || fh.splitAfter,
                                 consumeSolidTrailer = isSolid || scan.hasSolidEntries,
                             )
@@ -228,13 +245,12 @@ class RarArchiveReader(
                             if (algoVer != 0) {
                                 throw RarUnsupportedException("Unsupported RAR5 compression version: $algoVer")
                             }
-                            val hint = if (isSolid || scan.hasSolidEntries) solidWindowHint else mergedEntry.unpackedSize.coerceAtLeast(256L * 1024L)
                             rar5Unpacker!!.openEntryStream(
                                 packedRead = ::readPacked,
                                 unpackedSize = mergedEntry.unpackedSize,
                                 solid = isSolid,
                                 dictSize = mergedEntry.dictSize,
-                                windowHint = hint,
+                                windowHint = entryHint,
                             )
                         }
 
@@ -267,12 +283,14 @@ class RarArchiveReader(
                         while (curSplitAfter) {
                             curStream.seekTo(curNextOffset)
                             curStream.close()
+                            stream = null
                             curVolIdx++
                             val nextName = RarVolumeNaming.volumeName(resolvedFirstName, curVolIdx, newStyle)
                             if (!volumeExists(nextName)) {
                                 throw RarMissingVolumeException(nextName)
                             }
                             curStream = openAndSkipSignature(nextName, format)
+                            stream = curStream
                             val cont = advanceToSplitContinuation(format, curStream) { ns -> newStyle = ns }
                                 ?: throw RarCorruptException("Missing continuation header in $nextName")
                             curRemaining = cont.header.packedSize
@@ -290,12 +308,14 @@ class RarArchiveReader(
                         stream = curStream
                         volumeIndex = curVolIdx
                         currentVolName = RarVolumeNaming.volumeName(resolvedFirstName, volumeIndex, newStyle)
-                        stream.seekTo(curNextOffset)
+                        curStream.seekTo(curNextOffset)
                     }
                 }
             }
         } finally {
-            stream.close()
+            rar4Unpacker?.close()
+            rar5Unpacker?.close()
+            stream?.close()
         }
     }
 
@@ -320,6 +340,7 @@ class RarArchiveReader(
         var volumeIndex = 0
         var totalUnpacked = 0L
         var anySolid = false
+        var anyUnknownSize = false
         var stream = openAndSkipSignature(resolvedFirstName, format)
 
         try {
@@ -362,7 +383,12 @@ class RarArchiveReader(
                                 throw RarCorruptException("Archive exceeds maximum entry count ($maxEntries)")
                             }
                             entries.add(fh.entry)
-                            if (fh.entry.unpackedSize > 0L) totalUnpacked += fh.entry.unpackedSize
+                            if (fh.entry.unpackedSize > 0L) {
+                                val sum = totalUnpacked + fh.entry.unpackedSize
+                                totalUnpacked = if (sum < totalUnpacked) Long.MAX_VALUE else sum
+                            } else if (fh.entry.unpackedSize < 0L) {
+                                anyUnknownSize = true
+                            }
                             if (fh.entry.solid) anySolid = true
                         }
                         stream.seekTo(block.nextOffset)
@@ -379,6 +405,7 @@ class RarArchiveReader(
             entries = entries,
             totalUnpackedBytes = totalUnpacked,
             hasSolidEntries = anySolid,
+            hasUnknownSize = anyUnknownSize,
         )
         cachedScan = scan
         return scan
@@ -504,9 +531,15 @@ class RarArchiveReader(
 
     companion object {
         fun defaultMaxMemoryBytes(): Long {
-            val oneGiB = 1L shl 30
-            val halfHeap = Runtime.getRuntime().maxMemory() / 2L
-            return min(oneGiB, halfHeap.coerceAtLeast(32L * 1024L * 1024L))
+            val arch = (System.getProperty("os.arch") ?: "").lowercase()
+            val is64Bit = arch.contains("64")
+            return if (is64Bit) {
+                // Sparse file-backed mmap uses zero JVM/ART heap above 16 MiB and supports
+                // the full RAR5 v0 dictionary range (128 KiB .. 4 GiB).
+                4L shl 30
+            } else {
+                256L shl 20
+            }
         }
     }
 }
